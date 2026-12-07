@@ -3,24 +3,80 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-st.set_page_config(page_title='Финансовый дашборд', layout='wide')
-st.title('Финансовый анализ компании (I квартал 2026)')
+st.set_page_config(page_title='Универсальный финансовый дашборд', layout='wide')
+st.title('Финансовый анализ операций')
+
+# --- 1. ЗАГРУЗКА ФАЙЛА ЧЕРЕЗ ИНТЕРФЕЙС ---
+st.sidebar.header('1. Источник данных')
+uploaded_file = st.sidebar.file_uploader(
+    'Загрузите свой Excel-файл (.xlsx)', type=['xlsx']
+)
+
+if uploaded_file is not None:
+  raw_df = pd.read_excel(uploaded_file)
+  st.sidebar.success(f'Загружен файл: {uploaded_file.name}')
+else:
+  raw_df = pd.read_excel('operacii_kompanii-v4.xlsx')
+  st.sidebar.info('Используется демо-файл: operacii_kompanii-v4.xlsx')
+
+# --- 2. НАСТРОЙКА СООТВЕТСТВИЯ СТОЛБЦОВ ---
+cols = list(raw_df.columns)
 
 
-@st.cache_data
-def load_data():
-  df = pd.read_excel('operacii_kompanii-v4.xlsx')
-  df = df.dropna(subset=['Дата'])
-  df['Дата'] = pd.to_datetime(df['Дата'])
-  df['Месяц'] = df['Дата'].dt.to_period('M').astype(str)
-  return df
+def get_default_index(columns, target_name, fallback=0):
+  return columns.index(target_name) if target_name in columns else fallback
 
 
-df = load_data()
+with st.sidebar.expander('2. Настройка столбцов таблицы', expanded=False):
+  col_date = st.selectbox(
+      'Столбец с датой:', cols, index=get_default_index(cols, 'Дата', 0)
+  )
+  col_cat = st.selectbox(
+      'Столбец с категорией:',
+      cols,
+      index=get_default_index(cols, 'Категория', min(1, len(cols) - 1)),
+  )
+  col_sum = st.selectbox(
+      'Столбец с суммой:',
+      cols,
+      index=get_default_index(cols, 'Сумма', min(2, len(cols) - 1)),
+  )
+  col_type = st.selectbox(
+      'Столбец с типом операции:',
+      cols,
+      index=get_default_index(cols, 'Тип операции', min(3, len(cols) - 1)),
+  )
 
-# --- БОКОВАЯ ПАНЕЛЬ С ФИЛЬТРАМИ ---
-st.sidebar.header('Фильтры')
+# Приводим выбранные столбцы к единому стандарту и очищаем данные
+df = pd.DataFrame({
+    'Дата': pd.to_datetime(raw_df[col_date], errors='coerce'),
+    'Категория': raw_df[col_cat].astype(str),
+    'Сумма': pd.to_numeric(raw_df[col_sum], errors='coerce'),
+    'Тип операции': raw_df[col_type].astype(str),
+})
 
+# Удаляем пустые и итоговые строки, где не распозналась дата или сумма
+df = df.dropna(subset=['Дата', 'Сумма'])
+df['Месяц'] = df['Дата'].dt.to_period('M').astype(str)
+
+# Определяем, какие значения означают Доход и Расход
+unique_types = list(df['Тип операции'].unique())
+with st.sidebar.expander('3. Значения доходов и расходов', expanded=False):
+  income_label = st.selectbox(
+      'Что считать доходом:',
+      unique_types,
+      index=get_default_index(unique_types, 'Доход', 0),
+  )
+  expense_label = st.selectbox(
+      'Что считать расходом:',
+      unique_types,
+      index=get_default_index(
+          unique_types, 'Расход', min(1, len(unique_types) - 1)
+      ),
+  )
+
+# --- 3. ФИЛЬТРЫ ПО МЕСЯЦАМ И КАТЕГОРИЯМ ---
+st.sidebar.header('4. Фильтры')
 months = sorted(df['Месяц'].unique())
 selected_months = st.sidebar.multiselect(
     'Выберите месяцы:', options=months, default=months
@@ -36,9 +92,9 @@ filtered_df = df[
     & (df['Категория'].isin(selected_categories))
 ]
 
-# --- 1. КЛЮЧЕВЫЕ ПОКАЗАТЕЛИ ---
-dohody = filtered_df[filtered_df['Тип операции'] == 'Доход']
-rashody = filtered_df[filtered_df['Тип операции'] == 'Расход']
+# --- 4. КЛЮЧЕВЫЕ ПОКАЗАТЕЛИ ---
+dohody = filtered_df[filtered_df['Тип операции'] == income_label]
+rashody = filtered_df[filtered_df['Тип операции'] == expense_label]
 
 total_rev = dohody['Сумма'].sum()
 total_exp = rashody['Сумма'].sum()
@@ -51,7 +107,7 @@ col3.metric('Чистый результат', f'{net_res:,.0f}')
 
 st.divider()
 
-# --- 2. ГРАФИКИ PLOTLY ---
+# --- 5. ГРАФИКИ PLOTLY ---
 chart_col1, chart_col2 = st.columns(2)
 
 with chart_col1:
@@ -83,15 +139,15 @@ with chart_col2:
       y='Сумма',
       color='Тип операции',
       barmode='group',
-      title='Доходы и расходы по месяцам',
+      title='Динамика по месяцам',
       text_auto='.2s',
-      color_discrete_map={'Доход': '#2ecc71', 'Расход': '#e74c3c'},
+      color_discrete_map={income_label: '#2ecc71', expense_label: '#e74c3c'},
   )
   st.plotly_chart(fig_month, use_container_width=True)
 
 st.divider()
 
-# --- 3. ПОДГОТОВКА И ВЫВОД ИТОГОВЫХ ТАБЛИЦ В ДАШБОРДЕ ---
+# --- 6. ВЫГРУЗКА И ПРОСМОТР ОТЧЕТА ---
 summary_df = pd.DataFrame({
     'Показатель': [
         'Общая выручка',
@@ -102,11 +158,9 @@ summary_df = pd.DataFrame({
 })
 
 cat_export_df = exp_by_cat.sort_values('Сумма', ascending=False)
-
 export_df = filtered_df.drop(columns=['Месяц']).copy()
 export_df['Дата'] = export_df['Дата'].dt.date
 
-# Записываем три листа в буфер памяти и в папку проекта
 buffer = io.BytesIO()
 with pd.ExcelWriter(
     buffer, engine='openpyxl', date_format='DD.MM.YYYY'
@@ -117,19 +171,14 @@ with pd.ExcelWriter(
   )
   export_df.to_excel(writer, sheet_name='Операции', index=False)
 
-with open('itogovyy_otchet_kompanii.xlsx', 'wb') as f:
-  f.write(buffer.getvalue())
-
-# Кнопка скачивания в левой панели
 st.sidebar.divider()
 st.sidebar.download_button(
     label='📥 Скачать отчет в Excel',
     data=buffer.getvalue(),
-    file_name='itogovyy_otchet_kompanii.xlsx',
+    file_name='itogovyy_otchet.xlsx',
     mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
 )
 
-# Вывод всех трех листов прямо на экран в виде вкладок
 st.subheader('Таблицы итогового отчета')
 tab1, tab2, tab3 = st.tabs(
     ['Общие итоги', 'Расходы по категориям', 'Все операции']
