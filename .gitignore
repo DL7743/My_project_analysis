@@ -1,0 +1,16 @@
+# Виртуальное окружение Python
+venv/
+.venv/
+
+# Кэш Python
+__pycache__/
+*.py[cod]
+
+# Системные файлы macOS
+.DS_Store
+
+# Временные и сгенерированные Excel-отчеты
+itogovyy_otchet_kompanii.xlsx
+razdelennye_operacii.xlsx
+itogi_kompanii.xlsx
+~$*.xlsx
