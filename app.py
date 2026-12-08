@@ -2,25 +2,38 @@ import io
 import pandas as pd
 import plotly.express as px
 import streamlit as st
+from sqlalchemy import create_engine
 
 st.set_page_config(page_title='Универсальный финансовый дашборд', layout='wide')
 st.title('Финансовый анализ операций')
 
 # --- ФУНКЦИИ РАБОТЫ С NEON DB ---
+
+
+def get_neon_engine():
+    # Берем ссылку из Secrets и приводим к формату postgresql+psycopg2://
+    raw_url = st.secrets["connections"]["neon"]["url"]
+    clean_url = raw_url.replace("postgresql://", "postgresql+psycopg2://")
+    clean_url = clean_url.replace("postgres://", "postgresql+psycopg2://")
+    # Убираем channel_binding, если Neon добавил его в конец ссылки
+    if "&channel_binding=require" in clean_url:
+        clean_url = clean_url.replace("&channel_binding=require", "")
+    return create_engine(clean_url)
+
 @st.cache_data(ttl=600)
 def load_data_from_neon(table_name: str) -> pd.DataFrame:
-    conn = st.connection('neon', type='sql')
-    return conn.query(f'SELECT * FROM {table_name};')
+    engine = get_neon_engine()
+    return pd.read_sql(f'SELECT * FROM "{table_name}";', con=engine)
 
 def save_to_neon(df_to_save: pd.DataFrame, table_name: str, mode: str = 'replace'):
-    conn = st.connection('neon', type='sql')
-    # Записываем DataFrame в PostgreSQL (автоматически создает таблицу, если ее нет)
+    engine = get_neon_engine()
     df_to_save.to_sql(
         name=table_name,
-        con=conn.engine,
-        if_exists=mode,  # 'replace' перезапишет таблицу, 'append' добавит новые строки
+        con=engine,
+        if_exists=mode,
         index=False
     )
+
 
 # --- 1. ВЫБОР ИСТОЧНИКА ДАННЫХ ---
 st.sidebar.header('1. Источник данных')
