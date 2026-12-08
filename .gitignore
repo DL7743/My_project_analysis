@@ -14,3 +14,4 @@ itogovyy_otchet_kompanii.xlsx
 razdelennye_operacii.xlsx
 itogi_kompanii.xlsx
 ~$*.xlsx
+.streamlit/secrets.toml
