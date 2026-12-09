@@ -47,7 +47,7 @@ def clean_num(val) -> float:
     except ValueError:
         return 0.0
 
-def get_metric_val(df: pd.DataFrame, year_str: str, keywords: list) -> float:
+def get_val(df: pd.DataFrame, year_str: str, keywords: list) -> float:
     if df.empty:
         return 0.0
     name_col = df.columns[0]
@@ -61,6 +61,90 @@ def get_metric_val(df: pd.DataFrame, year_str: str, keywords: list) -> float:
             return clean_num(matches.iloc[0][val_cols[0]])
     return 0.0
 
+# --- МАТЕМАТИЧЕСКИЙ ДВИЖОК РАСЧЕТА ПОКАЗАТЕЛЕЙ ИЗ БАЗОВЫХ СТРОК ---
+def compute_financial_model(df_opiu: pd.DataFrame, df_bal: pd.DataFrame, df_dds: pd.DataFrame) -> dict:
+    model = {}
+    years = ['2022', '2023', '2024', '2025']
+
+    # 1. Расчет ОПиУ (2023-2025)
+    for y in ['2023', '2024', '2025']:
+        rev = get_val(df_opiu, y, ['выручка от реализации'])
+        cogs = abs(get_val(df_opiu, y, ['себестоимость реализованной']))
+        gross = get_val(df_opiu, y, ['валовая прибыль']) or (rev - cogs)
+        comm = abs(get_val(df_opiu, y, ['коммерческие расходы']))
+        admin = abs(get_val(df_opiu, y, ['административные расходы']))
+        opex = comm + admin
+        ebitda = get_val(df_opiu, y, ['ebitda']) or (gross - opex)
+        da = abs(get_val(df_opiu, y, ['амортизация основных средств']))
+        ebit = ebitda - da
+        fin_inc = get_val(df_opiu, y, ['процентные доходы'])
+        fin_exp = abs(get_val(df_opiu, y, ['процентные расходы']))
+        fx = get_val(df_opiu, y, ['курсовые разницы'])
+        ebt = ebit + fin_inc - fin_exp + fx
+        tax = round(ebt * 0.20, 1) if ebt > 0 else 0.0
+        net_inc = get_val(df_opiu, y, ['чистая прибыль']) or (ebt - tax)
+        model[y] = {'rev': rev, 'cogs': cogs, 'gross': gross, 'opex': opex, 'ebitda': ebitda, 'da': da, 'ebit': ebit, 'fin_inc': fin_inc, 'fin_exp': fin_exp, 'ebt': ebt, 'tax': tax, 'net_inc': net_inc}
+
+    # 2. Расчет Баланса и ОДДС последовательно от базы 2022 года
+    cash_prev = get_val(df_bal, '2022', ['денежные средства'])
+    acc_da_prev = abs(get_val(df_bal, '2022', ['накопленная амортизация']))
+    ret_earn_prev = get_val(df_bal, '2022', ['нераспределенная прибыль'])
+
+    for idx, y in enumerate(['2023', '2024', '2025']):
+        y_prev = years[idx]
+        m = model[y]
+
+        # Изменения оборотного капитала
+        d_ar = -(get_val(df_bal, y, ['дебиторская задолженность']) - get_val(df_bal, y_prev, ['дебиторская задолженность']))
+        d_inv = -(get_val(df_bal, y, ['товарно-материальные запасы']) - get_val(df_bal, y_prev, ['товарно-материальные запасы']))
+        d_adv_out = -(get_val(df_bal, y, ['авансы выданные']) - get_val(df_bal, y_prev, ['авансы выданные']))
+        d_ap = get_val(df_bal, y, ['кредиторская задолженность']) - get_val(df_bal, y_prev, ['кредиторская задолженность'])
+        d_tax_pay = get_val(df_bal, y, ['задолженность по налогам']) - get_val(df_bal, y_prev, ['задолженность по налогам'])
+        d_adv_in = get_val(df_bal, y, ['авансы полученные']) - get_val(df_bal, y_prev, ['авансы полученные'])
+        d_dtl = get_val(df_bal, y, ['отложенные налоговые обязательства']) - get_val(df_bal, y_prev, ['отложенные налоговые обязательства'])
+
+        d_nwc = d_ar + d_inv + d_adv_out + d_ap + d_tax_pay + d_adv_in
+        ocf = get_val(df_dds, y, ['чистый денежный поток от операционной']) or (m['net_inc'] + m['da'] + d_dtl + d_nwc)
+
+        # Инвестиционный поток
+        capex = -(get_val(df_bal, y, ['основные средства и нма (первоначальная']) - get_val(df_bal, y_prev, ['основные средства и нма (первоначальная']))
+        d_lt_fin = -(get_val(df_bal, y, ['долгосрочные финансовые вложения']) - get_val(df_bal, y_prev, ['долгосрочные финансовые вложения']))
+        icf = get_val(df_dds, y, ['чистый денежный поток от инвестиционной']) or (capex + d_lt_fin)
+
+        # Финансовый поток
+        new_loans = get_val(df_dds, y, ['поступления от привлечения'])
+        d_lt_debt = get_val(df_bal, y, ['долгосрочные банковские займы']) - get_val(df_bal, y_prev, ['долгосрочные банковские займы'])
+        d_st_debt = get_val(df_bal, y, ['краткосрочные займы']) - get_val(df_bal, y_prev, ['краткосрочные займы'])
+        divs = -abs(get_val(df_dds, y, ['дивиденды, выплаченные']))
+        fcf = get_val(df_dds, y, ['чистый денежный поток от финансовой']) or (d_lt_debt + d_st_debt + divs)
+
+        net_cf = ocf + icf + fcf
+        fcff = ocf + capex
+        cash_end = get_val(df_bal, y, ['денежные средства']) or (cash_prev + net_cf)
+
+        # Баланс на конец года
+        cur_assets = cash_end + get_val(df_bal, y, ['дебиторская задолженность']) + get_val(df_bal, y, ['товарно-материальные запасы']) + get_val(df_bal, y, ['авансы выданные'])
+        acc_da = abs(get_val(df_bal, y, ['накопленная амортизация'])) or (acc_da_prev + m['da'])
+        net_ppe = get_val(df_bal, y, ['основные средства и нма (первоначальная']) - acc_da
+        lt_assets = net_ppe + get_val(df_bal, y, ['долгосрочные финансовые вложения'])
+        tot_assets = get_val(df_bal, y, ['баланс (итого активы)']) or (cur_assets + lt_assets)
+
+        res_cap = get_val(df_bal, y, ['резервный капитал'])
+        d_res = res_cap - get_val(df_bal, y_prev, ['резервный капитал'])
+        ret_earn = get_val(df_bal, y, ['нераспределенная прибыль']) or (ret_earn_prev + m['net_inc'] + divs - d_res)
+        equity = get_val(df_bal, y, ['уставный капитал']) + res_cap + ret_earn
+        lt_liab = get_val(df_bal, y, ['долгосрочные банковские займы']) + get_val(df_bal, y, ['отложенные налоговые обязательства'])
+        st_liab = get_val(df_bal, y, ['краткосрочные займы']) + get_val(df_bal, y, ['кредиторская задолженность']) + get_val(df_bal, y, ['задолженность по налогам']) + get_val(df_bal, y, ['авансы полученные'])
+        tot_passives = equity + lt_liab + st_liab
+
+        model[y].update({
+            'ocf': ocf, 'icf': icf, 'fcf': fcf, 'net_cf': net_cf, 'fcff': fcff, 'd_nwc': d_nwc,
+            'cash_end': cash_end, 'cur_assets': cur_assets, 'lt_assets': lt_assets, 'tot_assets': tot_assets,
+            'equity': equity, 'lt_liab': lt_liab, 'st_liab': st_liab, 'tot_passives': tot_passives
+        })
+        cash_prev, acc_da_prev, ret_earn_prev = cash_end, acc_da, ret_earn
+
+    return model
 st.sidebar.header('1. Источник данных')
 uploaded_file = st.sidebar.file_uploader('Загрузите файл отчетности (.xlsx)', type=['xlsx'])
 is_admin = st.session_state.get('is_admin', False)
@@ -102,96 +186,102 @@ if df_opiu.empty and df_bal.empty and df_dds.empty:
     st.info('👈 Загрузите Excel-файл отчетности в меню слева.')
     st.stop()
 
+fin_model = compute_financial_model(df_opiu, df_bal, df_dds)
 years = ['2023', '2024', '2025']
 st.sidebar.header('2. Отчетный год')
 sel_year = st.sidebar.selectbox('Выберите год:', years, index=2)
+cur = fin_model[sel_year]
 
 tab_opiu, tab_bal, tab_dds, tab_kpi, tab_ai = st.tabs(['📊 ОПиУ', '⚖️ Баланс', '💸 ОДДС', '🌉 Мост и KPI', '🤖 ИИ-Финдиректор'])
 
 with tab_opiu:
-    if not df_opiu.empty:
-        rev = get_metric_val(df_opiu, sel_year, ['выручка от реализации'])
-        cogs = abs(get_metric_val(df_opiu, sel_year, ['себестоимость реализованной']))
-        gross = get_metric_val(df_opiu, sel_year, ['валовая прибыль']) or (rev - cogs)
-        ebitda = get_metric_val(df_opiu, sel_year, ['ebitda']) or (gross - abs(get_metric_val(df_opiu, sel_year, ['коммерческие расходы'])) - abs(get_metric_val(df_opiu, sel_year, ['административные расходы'])))
-        net_inc = get_metric_val(df_opiu, sel_year, ['чистая прибыль'])
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric(f'Выручка ({sel_year} г.)', f"{cur['rev']:,.0f} тыс. ₸")
+    c2.metric('Валовая прибыль', f"{cur['gross']:,.0f} тыс. ₸")
+    c3.metric('EBITDA', f"{cur['ebitda']:,.0f} тыс. ₸")
+    c4.metric('Чистая прибыль', f"{cur['net_inc']:,.0f} тыс. ₸")
 
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric(f'Выручка ({sel_year})', f'{rev:,.0f} тыс. ₸')
-        c2.metric('Валовая прибыль', f'{gross:,.0f} тыс. ₸')
-        c3.metric('EBITDA', f'{ebitda:,.0f} тыс. ₸')
-        c4.metric('Чистая прибыль', f'{net_inc:,.0f} тыс. ₸')
-
-        chart_data = []
-        for y in years:
-            r_y = get_metric_val(df_opiu, y, ['выручка от реализации'])
-            g_y = get_metric_val(df_opiu, y, ['валовая прибыль']) or (r_y - abs(get_metric_val(df_opiu, y, ['себестоимость реализованной'])))
-            e_y = get_metric_val(df_opiu, y, ['ebitda'])
-            n_y = get_metric_val(df_opiu, y, ['чистая прибыль'])
-            chart_data.extend([{'Год': f'{y} г.', 'Показатель': k, 'Сумма': v} for k, v in [('Выручка', r_y), ('Валовая прибыль', g_y), ('EBITDA', e_y), ('Чистая прибыль', n_y)]])
-        st.plotly_chart(px.bar(pd.DataFrame(chart_data), x='Год', y='Сумма', color='Показатель', barmode='group', title='Динамика ОПиУ', text_auto='.2s'), use_container_width=True)
-        st.dataframe(df_opiu, use_container_width=True, hide_index=True)
+    chart_data = []
+    for y in years:
+        m_y = fin_model[y]
+        chart_data.extend([
+            {'Год': f'{y} г.', 'Показатель': 'Выручка', 'Сумма': m_y['rev']},
+            {'Год': f'{y} г.', 'Показатель': 'Валовая прибыль', 'Сумма': m_y['gross']},
+            {'Год': f'{y} г.', 'Показатель': 'EBITDA', 'Сумма': m_y['ebitda']},
+            {'Год': f'{y} г.', 'Показатель': 'Чистая прибыль', 'Сумма': m_y['net_inc']},
+        ])
+    st.plotly_chart(px.bar(pd.DataFrame(chart_data), x='Год', y='Сумма', color='Показатель', barmode='group', title='Динамика ключевых показателей ОПиУ (тыс. тенге)', text_auto='.2s'), use_container_width=True)
+    st.dataframe(df_opiu, use_container_width=True, hide_index=True)
 
 with tab_bal:
-    if not df_bal.empty:
-        b1, b2, b3, b4 = st.columns(4)
-        b1.metric(f'Активы (31.12.{sel_year})', f"{get_metric_val(df_bal, sel_year, ['баланс (итого активы)', 'итого активы']):,.0f} тыс. ₸")
-        b2.metric('Оборотные активы', f"{get_metric_val(df_bal, sel_year, ['итого краткосрочные активы']):,.0f} тыс. ₸")
-        b3.metric('Собственный капитал', f"{get_metric_val(df_bal, sel_year, ['итого собственный капитал']):,.0f} тыс. ₸")
-        b4.metric('Денежные средства', f"{get_metric_val(df_bal, sel_year, ['денежные средства']):,.0f} тыс. ₸")
+    b1, b2, b3, b4 = st.columns(4)
+    b1.metric(f'Всего Активы (31.12.{sel_year})', f"{cur['tot_assets']:,.0f} тыс. ₸")
+    b2.metric('Оборотные активы', f"{cur['cur_assets']:,.0f} тыс. ₸")
+    b3.metric('Собственный капитал', f"{cur['equity']:,.0f} тыс. ₸")
+    b4.metric('Денежные средства', f"{cur['cash_end']:,.0f} тыс. ₸")
 
-        bal_chart = []
-        for y in years:
-            for lbl, kws in [('Оборотные активы', ['итого краткосрочные активы']), ('Внеоборотные активы', ['итого долгосрочные активы']), ('Собственный капитал', ['итого собственный капитал']), ('Обязательства', ['итого долгосрочные обязательства'])]:
-                bal_chart.append({'Дата': f'31.12.{y}', 'Раздел': lbl, 'Сумма': get_metric_val(df_bal, y, kws)})
-        st.plotly_chart(px.bar(pd.DataFrame(bal_chart), x='Дата', y='Сумма', color='Раздел', barmode='group', title='Структура Баланса', text_auto='.2s'), use_container_width=True)
-        st.dataframe(df_bal, use_container_width=True, hide_index=True)
+    bal_chart = []
+    for y in years:
+        m_y = fin_model[y]
+        bal_chart.extend([
+            {'Дата': f'31.12.{y}', 'Раздел': 'Оборотные активы', 'Сумма': m_y['cur_assets']},
+            {'Дата': f'31.12.{y}', 'Раздел': 'Внеоборотные активы', 'Сумма': m_y['lt_assets']},
+            {'Дата': f'31.12.{y}', 'Раздел': 'Собственный капитал', 'Сумма': m_y['equity']},
+            {'Дата': f'31.12.{y}', 'Раздел': 'Обязательства (всего)', 'Сумма': m_y['lt_liab'] + m_y['st_liab']},
+        ])
+    st.plotly_chart(px.bar(pd.DataFrame(bal_chart), x='Дата', y='Сумма', color='Раздел', barmode='group', title='Структура Баланса в динамике (тыс. тенге)', text_auto='.2s'), use_container_width=True)
+    st.dataframe(df_bal, use_container_width=True, hide_index=True)
+
 with tab_dds:
-    if not df_dds.empty:
-        d1, d2, d3, d4 = st.columns(4)
-        d1.metric(f'Операционный поток ({sel_year})', f"{get_metric_val(df_dds, sel_year, ['чистый денежный поток от операционной']):,.0f} тыс. ₸")
-        d2.metric('Инвестиционный поток', f"{get_metric_val(df_dds, sel_year, ['чистый денежный поток от инвестиционной']):,.0f} тыс. ₸")
-        d3.metric('Финансовый поток', f"{get_metric_val(df_dds, sel_year, ['чистый денежный поток от финансовой']):,.0f} тыс. ₸")
-        d4.metric('Свободный поток (FCFF)', f"{get_metric_val(df_dds, sel_year, ['свободный денежный поток фирмы']):,.0f} тыс. ₸")
+    d1, d2, d3, d4 = st.columns(4)
+    d1.metric(f'Операционный поток ({sel_year})', f"{cur['ocf']:,.0f} тыс. ₸")
+    d2.metric('Инвестиционный поток', f"{cur['icf']:,.0f} тыс. ₸")
+    d3.metric('Финансовый поток', f"{cur['fcf']:,.0f} тыс. ₸")
+    d4.metric('Свободный поток (FCFF)', f"{cur['fcff']:,.0f} тыс. ₸")
 
-        cf_chart = []
-        for y in years:
-            for lbl, kws in [('Операционный (OCF)', ['чистый денежный поток от операционной']), ('Инвестиционный (ICF)', ['чистый денежный поток от инвестиционной']), ('Финансовый (FCF)', ['чистый денежный поток от финансовой'])]:
-                cf_chart.append({'Год': f'{y} г.', 'Вид деятельности': lbl, 'Сумма': get_metric_val(df_dds, y, kws)})
-        st.plotly_chart(px.bar(pd.DataFrame(cf_chart), x='Год', y='Сумма', color='Вид деятельности', barmode='group', title='Денежные потоки (ОДДС)', text_auto='.2s'), use_container_width=True)
-        st.dataframe(df_dds, use_container_width=True, hide_index=True)
+    cf_chart = []
+    for y in years:
+        m_y = fin_model[y]
+        cf_chart.extend([
+            {'Год': f'{y} г.', 'Вид деятельности': 'Операционный (OCF)', 'Сумма': m_y['ocf']},
+            {'Год': f'{y} г.', 'Вид деятельности': 'Инвестиционный (ICF)', 'Сумма': m_y['icf']},
+            {'Год': f'{y} г.', 'Вид деятельности': 'Финансовый (FCF)', 'Сумма': m_y['fcf']},
+        ])
+    st.plotly_chart(px.bar(pd.DataFrame(cf_chart), x='Год', y='Сумма', color='Вид деятельности', barmode='group', title='Денежные потоки (ОДДС, тыс. тенге)', text_auto='.2s'), use_container_width=True)
+    st.dataframe(df_dds, use_container_width=True, hide_index=True)
 
 with tab_kpi:
-    if df_kpi.empty:
-        st.info('Лист с мостом ОПиУ-ОДДС и KPI не найден в файле.')
-    else:
-        st.subheader('Сверка прибыли и денежного потока + Финансовые коэффициенты')
-        st.dataframe(df_kpi, use_container_width=True, hide_index=True)
+    st.subheader('Сводная таблица вычисленных показателей за 2023–2025 гг. (тыс. тенге)')
+    summary_df = pd.DataFrame({
+        'Показатель': ['Выручка', 'Валовая прибыль', 'EBITDA', 'Чистая прибыль', 'Операционный денежный поток (OCF)', 'Свободный денежный поток (FCFF)', 'Остаток денег на конец года', 'Всего Активы', 'Собственный капитал'],
+        '2023 г.': [fin_model['2023'][k] for k in ['rev', 'gross', 'ebitda', 'net_inc', 'ocf', 'fcff', 'cash_end', 'tot_assets', 'equity']],
+        '2024 г.': [fin_model['2024'][k] for k in ['rev', 'gross', 'ebitda', 'net_inc', 'ocf', 'fcff', 'cash_end', 'tot_assets', 'equity']],
+        '2025 г.': [fin_model['2025'][k] for k in ['rev', 'gross', 'ebitda', 'net_inc', 'ocf', 'fcff', 'cash_end', 'tot_assets', 'equity']],
+    })
+    st.dataframe(summary_df, use_container_width=True, hide_index=True)
 
 with tab_ai:
     st.subheader('Анализ отчетности с помощью ИИ')
     api_key = st.secrets.get('ai', {}).get('gemini_api_key', '')
-    ai_blocks = [f'=== {title} ===\n{t_df.to_string(index=False)}' for title, t_df in [('ОПиУ', df_opiu), ('БАЛАНС', df_bal), ('ОДДС', df_dds), ('МОСТ И KPI', df_kpi)] if not t_df.empty]
+
+    # Передаем ИИ и вычисленные сводные показатели, и исходные таблицы
+    calc_summary_text = summary_df.to_string(index=False)
+    raw_blocks = [f'=== {title} ===\n{t_df.to_string(index=False)}' for title, t_df in [('ОПиУ', df_opiu), ('БАЛАНС', df_bal), ('ОДДС', df_dds)] if not t_df.empty]
+    full_data_text = f'=== РАССЧИТАННЫЕ ИТОГОВЫЕ ПОКАЗАТЕЛИ (тыс. тенге) ===\n{calc_summary_text}\n\n' + '\n\n'.join(raw_blocks)
 
     if not api_key:
         st.error('❌ API-ключ ИИ не найден! Добавьте в Secrets:\n\n[ai]\ngemini_api_key = "ваш_ключ"')
-    elif not ai_blocks:
-        st.warning('Нет данных для анализа. Загрузите файл в меню слева.')
     else:
-        full_data_text = '\n\n'.join(ai_blocks)
         if st.button('🔍 Сформировать полный финансовый аудит за 2023–2025 гг.', type='primary'):
             with st.spinner('ИИ анализирует отчетность компании...'):
-                prompt = f"""Ты — опытный финансовый директор. Проанализируй отчетность компании (ОПиУ, Баланс, ОДДС, Мост KPI) за 2023–2025 гг. (тыс. тенге). Дай четкий отчет на русском языке:
+                prompt = f"""Ты — опытный финансовый директор. Проанализируй отчетность компании ТОО «Алатау ПромСнаб» за 2023–2025 гг. (в тыс. тенге). Дай четкий, профессиональный отчет на русском языке:
                 1. Динамика роста выручки, валовой рентабельности, EBITDA и чистой прибыли.
-                2. Мост ОПиУ -> ОДДС: почему операционный поток отличается от чистой прибыли (дебиторка, запасы, кредиторка).
-                3. Финансовая устойчивость по Балансу: ликвидность, долговая нагрузка и собственный капитал.
-                4. Главные риски и 3 конкретные управленческие рекомендации.\n\nДанные:\n{full_data_text}"""
+                2. Мост ОПиУ -> ОДДС: почему операционный денежный поток (OCF) отличается от чистой прибыли (влияние роста дебиторки, запасов и кредиторки).
+                3. Финансовая устойчивость по Балансу: ликвидность, долговая нагрузка и рост собственного капитала.
+                4. Главные финансовые риски и 3 конкретные рекомендации на 2026 год.\n\nДанные:\n{full_data_text}"""
                 try:
                     client = genai.Client(api_key=api_key)
-                    try:
-                        response = client.models.generate_content(model='gemini-2.5-flash', contents=prompt)
-                    except Exception:
-                        response = client.models.generate_content(model='gemini-2.0-flash', contents=prompt)
+                    response = client.models.generate_content(model='gemini-3.8-flash', contents=prompt)
                     st.session_state['ai_audit_result'] = response.text
                 except Exception as e:
                     st.error(f'❌ Ошибка при обращении к ИИ: {e}')
@@ -205,7 +295,7 @@ with tab_ai:
             with st.spinner('Анализирую...'):
                 try:
                     client = genai.Client(api_key=api_key)
-                    q_resp = client.models.generate_content(model='gemini-2.5-flash', contents=f'Опираясь строго на эти данные:\n{full_data_text}\n\nОтветь на вопрос: {user_q}')
+                    q_resp = client.models.generate_content(model='gemini-3.8-flash', contents=f'Опираясь строго на эти данные компании:\n{full_data_text}\n\nОтветь на вопрос: {user_q}')
                     st.info(q_resp.text)
                 except Exception as e:
                     st.error(f'❌ Ошибка: {e}')
@@ -224,12 +314,6 @@ with st.sidebar.expander('🔐 Режим администратора', expande
         write_mode = st.radio('Режим записи:', ['replace', 'append'], format_func=lambda x: 'Перезаписать' if x == 'replace' else 'Добавить')
         if st.button('📤 Сохранить все отчеты в Neon DB'):
             try:
-                for t_df, t_name in [(df_opiu, 'pnl'), (df_bal, 'balance'), (df_dds, 'cashflow'), (df_kpi, 'kpi_bridge')]:
+                for t_df, t_name in [(df_opiu, 'pnl'), (df_bal, 'balance'), (df_dds, 'cashflow'), (summary_df, 'kpi_bridge')]:
                     save_table_to_db(t_df, t_name, mode=write_mode)
                 st.cache_data.clear()
-                st.success('Все 4 таблицы сохранены в Neon DB!')
-            except Exception as e:
-                st.error(f'Ошибка БД: {e}')
-        if st.button('Выйти из режима админа'):
-            st.session_state['is_admin'] = False
-            st.rerun()
