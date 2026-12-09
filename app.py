@@ -116,7 +116,6 @@ def compute_financial_model(df_opiu: pd.DataFrame, df_bal: pd.DataFrame, df_dds:
         set_cell_val(df_opiu, y, ['чистая рентабельность'], (net_inc / rev * 100) if rev else 0)
 
         model[y] = {'rev': rev, 'cogs': cogs, 'gross': gross, 'opex': opex, 'ebitda': ebitda, 'da': da, 'ebit': ebit, 'fin_inc': fin_inc, 'fin_exp': fin_exp, 'ebt': ebt, 'tax': tax, 'net_inc': net_inc}
-
     cash_prev = get_val(df_bal, '2022', ['денежные средства'])
     acc_da_prev = abs(get_val(df_bal, '2022', ['накопленная амортизация']))
     ret_earn_prev = get_val(df_bal, '2022', ['нераспределенная прибыль'])
@@ -180,6 +179,76 @@ def compute_financial_model(df_opiu: pd.DataFrame, df_bal: pd.DataFrame, df_dds:
         set_cell_val(df_dds, y, ['изменение дебиторской'], d_ar)
         set_cell_val(df_dds, y, ['изменение товарно-материальных'], d_inv)
         set_cell_val(df_dds, y, ['изменение авансов выданных'], d_adv_out)
+        set_cell_val(df_dds, y, ['изменение кредиторской'], d_ap)
+        set_cell_val(df_dds, y, ['изменение задолженности по налогам'], d_tax_pay)
+        set_cell_val(df_dds, y, ['изменение авансов полученных'], d_adv_in)
+        set_cell_val(df_dds, y, ['итого влияние изменения оборотного'], d_nwc)
+        set_cell_val(df_dds, y, ['денежные потоки от операционной деятельности до налогов'], ocf_before_tax)
+        set_cell_val(df_dds, y, ['(-) корпоративный подоходный налог'], -m['tax'])
+        set_cell_val(df_dds, y, ['(-) проценты уплаченные'], -m['fin_exp'])
+        set_cell_val(df_dds, y, ['(+) проценты полученные'], m['fin_inc'])
+        set_cell_val(df_dds, y, ['чистый денежный поток от операционной'], ocf)
+        set_cell_val(df_dds, y, ['(-) приобретение основных средств'], capex)
+        set_cell_val(df_dds, y, ['(-) приобретение долгосрочных'], d_lt_fin)
+        set_cell_val(df_dds, y, ['чистый денежный поток от инвестиционной'], icf)
+        set_cell_val(df_dds, y, ['(-) погашение основного долга по долгосрочным'], repay_lt)
+        set_cell_val(df_dds, y, ['(-) погашение основного долга по краткосрочным'], repay_st)
+        set_cell_val(df_dds, y, ['чистый денежный поток от финансовой'], fcf)
+        set_cell_val(df_dds, y, ['чистое изменение денежных средств'], net_cf)
+        set_cell_val(df_dds, y, ['свободный денежный поток фирмы'], fcff)
+        set_cell_val(df_dds, y, ['коэффициент конверсии ebitda'], (ocf / m['ebitda']) if m['ebitda'] else 0)
+        set_cell_val(df_dds, y, ['остаток денежных средств на начало'], cash_prev)
+        set_cell_val(df_dds, y, ['остаток денежных средств на конец'], cash_end)
+
+        cur_assets = cash_end + get_val(df_bal, y, ['дебиторская задолженность']) + get_val(df_bal, y, ['товарно-материальные запасы']) + get_val(df_bal, y, ['авансы выданные'])
+        acc_da = acc_da_prev + m['da']
+        net_ppe = get_val(df_bal, y, ['основные средства и нма (первоначальная']) - acc_da
+        lt_assets = net_ppe + get_val(df_bal, y, ['долгосрочные финансовые вложения'])
+        tot_assets = cur_assets + lt_assets
+
+        res_cap = get_val(df_bal, y, ['резервный капитал'])
+        d_res = res_cap - get_val(df_bal, y_prev, ['резервный капитал'])
+        ret_earn = ret_earn_prev + m['net_inc'] + divs - d_res
+        equity = get_val(df_bal, y, ['уставный капитал']) + res_cap + ret_earn
+        lt_liab = get_val(df_bal, y, ['долгосрочные банковские займы']) + get_val(df_bal, y, ['отложенные налоговые обязательства'])
+        st_liab = get_val(df_bal, y, ['краткосрочные займы']) + get_val(df_bal, y, ['кредиторская задолженность']) + get_val(df_bal, y, ['задолженность по налогам']) + get_val(df_bal, y, ['авансы полученные'])
+        tot_passives = equity + lt_liab + st_liab
+
+        set_cell_val(df_bal, y, ['денежные средства'], cash_end)
+        set_cell_val(df_bal, y, ['итого краткосрочные активы'], cur_assets)
+        set_cell_val(df_bal, y, ['накопленная амортизация'], -acc_da)
+        set_cell_val(df_bal, y, ['остаточная стоимость ос'], net_ppe)
+        set_cell_val(df_bal, y, ['итого долгосрочные активы'], lt_assets)
+        set_cell_val(df_bal, y, ['баланс (итого активы)'], tot_assets)
+        set_cell_val(df_bal, y, ['нераспределенная прибыль'], ret_earn)
+        set_cell_val(df_bal, y, ['итого собственный капитал'], equity)
+        set_cell_val(df_bal, y, ['итого долгосрочные обязательства'], lt_liab)
+        set_cell_val(df_bal, y, ['итого краткосрочные обязательства'], st_liab)
+        set_cell_val(df_bal, y, ['баланс (итого капитал'], tot_passives)
+        set_cell_val(df_bal, y, ['контроль баланса'], tot_assets - tot_passives)
+
+        model[y].update({
+            'ocf': ocf, 'icf': icf, 'fcf': fcf, 'net_cf': net_cf, 'fcff': fcff, 'd_nwc': d_nwc,
+            'cash_end': cash_end, 'cur_assets': cur_assets, 'lt_assets': lt_assets, 'tot_assets': tot_assets,
+            'equity': equity, 'lt_liab': lt_liab, 'st_liab': st_liab, 'tot_passives': tot_passives
+        })
+        cash_prev, acc_da_prev, ret_earn_prev = cash_end, acc_da, ret_earn
+
+    return model
+
+def ask_gemini_with_fallback(api_key: str, prompt_text: str) -> str:
+    client = genai.Client(api_key=api_key)
+    models_to_try = ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-3.5-flash', 'gemini-2.5-flash-lite']
+    last_error = ''
+    for model_name in models_to_try:
+        try:
+            response = client.models.generate_content(model=model_name, contents=prompt_text)
+            if response and response.text:
+                return response.text
+        except Exception as e:
+            last_error = str(e)
+            continue
+    raise RuntimeError(f'Модели ИИ временно недоступны. Последняя ошибка: {last_error}')
 st.sidebar.header('1. Источник данных')
 uploaded_file = st.sidebar.file_uploader('Загрузите файл отчетности (.xlsx)', type=['xlsx'])
 is_admin = st.session_state.get('is_admin', False)
@@ -219,11 +288,13 @@ if df_opiu.empty and df_bal.empty and df_dds.empty:
     st.info('👈 Загрузите Excel-файл отчетности в меню слева.')
     st.stop()
 
-fin_model = compute_financial_model(df_opiu, df_bal, df_dds)
+fin_model = compute_financial_model(df_opiu, df_bal, df_dds) or {}
+default_m = {k: 0.0 for k in ['rev', 'cogs', 'gross', 'opex', 'ebitda', 'da', 'ebit', 'fin_inc', 'fin_exp', 'ebt', 'tax', 'net_inc', 'ocf', 'icf', 'fcf', 'net_cf', 'fcff', 'd_nwc', 'cash_end', 'cur_assets', 'lt_assets', 'tot_assets', 'equity', 'lt_liab', 'st_liab', 'tot_passives']}
+
 years = ['2023', '2024', '2025']
 st.sidebar.header('2. Отчетный год')
 sel_year = st.sidebar.selectbox('Выберите год:', years, index=2)
-cur = fin_model[sel_year]
+cur = fin_model.get(sel_year, default_m)
 
 tab_opiu, tab_bal, tab_dds, tab_kpi, tab_ai = st.tabs(['📊 ОПиУ', '⚖️ Баланс', '💸 ОДДС', '🌉 Мост и KPI', '🤖 ИИ-Финдиректор'])
 
@@ -236,7 +307,7 @@ with tab_opiu:
 
     chart_data = []
     for y in years:
-        m_y = fin_model[y]
+        m_y = fin_model.get(y, default_m)
         chart_data.extend([
             {'Год': f'{y} г.', 'Показатель': 'Выручка', 'Сумма': m_y['rev']},
             {'Год': f'{y} г.', 'Показатель': 'Валовая прибыль', 'Сумма': m_y['gross']},
@@ -255,7 +326,7 @@ with tab_bal:
 
     bal_chart = []
     for y in years:
-        m_y = fin_model[y]
+        m_y = fin_model.get(y, default_m)
         bal_chart.extend([
             {'Дата': f'31.12.{y}', 'Раздел': 'Оборотные активы', 'Сумма': m_y['cur_assets']},
             {'Дата': f'31.12.{y}', 'Раздел': 'Внеоборотные активы', 'Сумма': m_y['lt_assets']},
@@ -274,7 +345,7 @@ with tab_dds:
 
     cf_chart = []
     for y in years:
-        m_y = fin_model[y]
+        m_y = fin_model.get(y, default_m)
         cf_chart.extend([
             {'Год': f'{y} г.', 'Вид деятельности': 'Операционный (OCF)', 'Сумма': m_y['ocf']},
             {'Год': f'{y} г.', 'Вид деятельности': 'Инвестиционный (ICF)', 'Сумма': m_y['icf']},
@@ -287,9 +358,9 @@ with tab_kpi:
     st.subheader('Сводная таблица вычисленных показателей за 2023–2025 гг. (тыс. тенге)')
     summary_df = pd.DataFrame({
         'Показатель': ['Выручка', 'Валовая прибыль', 'EBITDA', 'Чистая прибыль', 'Операционный денежный поток (OCF)', 'Свободный денежный поток (FCFF)', 'Остаток денег на конец года', 'Всего Активы', 'Собственный капитал'],
-        '2023 г.': [fin_model['2023'][k] for k in ['rev', 'gross', 'ebitda', 'net_inc', 'ocf', 'fcff', 'cash_end', 'tot_assets', 'equity']],
-        '2024 г.': [fin_model['2024'][k] for k in ['rev', 'gross', 'ebitda', 'net_inc', 'ocf', 'fcff', 'cash_end', 'tot_assets', 'equity']],
-        '2025 г.': [fin_model['2025'][k] for k in ['rev', 'gross', 'ebitda', 'net_inc', 'ocf', 'fcff', 'cash_end', 'tot_assets', 'equity']],
+        '2023 г.': [fin_model.get('2023', default_m)[k] for k in ['rev', 'gross', 'ebitda', 'net_inc', 'ocf', 'fcff', 'cash_end', 'tot_assets', 'equity']],
+        '2024 г.': [fin_model.get('2024', default_m)[k] for k in ['rev', 'gross', 'ebitda', 'net_inc', 'ocf', 'fcff', 'cash_end', 'tot_assets', 'equity']],
+        '2025 г.': [fin_model.get('2025', default_m)[k] for k in ['rev', 'gross', 'ebitda', 'net_inc', 'ocf', 'fcff', 'cash_end', 'tot_assets', 'equity']],
     })
     st.dataframe(summary_df, use_container_width=True, hide_index=True)
 
@@ -347,8 +418,3 @@ with st.sidebar.expander('🔐 Режим администратора', expande
                     save_table_to_db(t_df, t_name, mode=write_mode)
                 st.cache_data.clear()
                 st.success('Все 4 таблицы сохранены в Neon DB!')
-            except Exception as e:
-                st.error(f'Ошибка БД: {e}')
-        if st.button('Выйти из режима админа'):
-            st.session_state['is_admin'] = False
-            st.rerun()
