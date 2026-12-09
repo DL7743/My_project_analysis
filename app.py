@@ -317,3 +317,9 @@ with st.sidebar.expander('🔐 Режим администратора', expande
                 for t_df, t_name in [(df_opiu, 'pnl'), (df_bal, 'balance'), (df_dds, 'cashflow'), (summary_df, 'kpi_bridge')]:
                     save_table_to_db(t_df, t_name, mode=write_mode)
                 st.cache_data.clear()
+                st.success('Все 4 таблицы сохранены в Neon DB!')
+            except Exception as e:
+                st.error(f'Ошибка БД: {e}')
+        if st.button('Выйти из режима админа'):
+            st.session_state['is_admin'] = False
+            st.rerun()
