@@ -33,7 +33,12 @@ def read_excel_with_formulas(file_bytes: bytes) -> dict:
         rows = list(ws.iter_rows(values_only=True))
         if not rows:
             continue
-        best_idx = max(range(min(12, len(rows))), key=lambda i: sum(1 for c in rows[i] if c is not None and str(c).strip() != ''))
+        best_idx = 0
+        for i, r in enumerate(rows[:20]):
+            row_text = ' '.join(str(c) for c in r if c is not None)
+            if '2023' in row_text and '2024' in row_text:
+                best_idx = i
+                break
         headers = [f'Колонка_{j+1}' if (h is None or str(h).strip() == '') else str(h).strip() for j, h in enumerate(rows[best_idx])]
         df = pd.DataFrame(rows[best_idx + 1:], columns=headers).dropna(how='all', axis=0).dropna(how='all', axis=1)
         result_sheets[sheet_name] = df
@@ -61,12 +66,10 @@ def get_val(df: pd.DataFrame, year_str: str, keywords: list) -> float:
             return clean_num(matches.iloc[0][val_cols[0]])
     return 0.0
 
-# --- МАТЕМАТИЧЕСКИЙ ДВИЖОК РАСЧЕТА ПОКАЗАТЕЛЕЙ ИЗ БАЗОВЫХ СТРОК ---
 def compute_financial_model(df_opiu: pd.DataFrame, df_bal: pd.DataFrame, df_dds: pd.DataFrame) -> dict:
     model = {}
     years = ['2022', '2023', '2024', '2025']
 
-    # 1. Расчет ОПиУ (2023-2025)
     for y in ['2023', '2024', '2025']:
         rev = get_val(df_opiu, y, ['выручка от реализации'])
         cogs = abs(get_val(df_opiu, y, ['себестоимость реализованной']))
@@ -85,7 +88,6 @@ def compute_financial_model(df_opiu: pd.DataFrame, df_bal: pd.DataFrame, df_dds:
         net_inc = get_val(df_opiu, y, ['чистая прибыль']) or (ebt - tax)
         model[y] = {'rev': rev, 'cogs': cogs, 'gross': gross, 'opex': opex, 'ebitda': ebitda, 'da': da, 'ebit': ebit, 'fin_inc': fin_inc, 'fin_exp': fin_exp, 'ebt': ebt, 'tax': tax, 'net_inc': net_inc}
 
-    # 2. Расчет Баланса и ОДДС последовательно от базы 2022 года
     cash_prev = get_val(df_bal, '2022', ['денежные средства'])
     acc_da_prev = abs(get_val(df_bal, '2022', ['накопленная амортизация']))
     ret_earn_prev = get_val(df_bal, '2022', ['нераспределенная прибыль'])
@@ -94,7 +96,6 @@ def compute_financial_model(df_opiu: pd.DataFrame, df_bal: pd.DataFrame, df_dds:
         y_prev = years[idx]
         m = model[y]
 
-        # Изменения оборотного капитала
         d_ar = -(get_val(df_bal, y, ['дебиторская задолженность']) - get_val(df_bal, y_prev, ['дебиторская задолженность']))
         d_inv = -(get_val(df_bal, y, ['товарно-материальные запасы']) - get_val(df_bal, y_prev, ['товарно-материальные запасы']))
         d_adv_out = -(get_val(df_bal, y, ['авансы выданные']) - get_val(df_bal, y_prev, ['авансы выданные']))
@@ -106,13 +107,10 @@ def compute_financial_model(df_opiu: pd.DataFrame, df_bal: pd.DataFrame, df_dds:
         d_nwc = d_ar + d_inv + d_adv_out + d_ap + d_tax_pay + d_adv_in
         ocf = get_val(df_dds, y, ['чистый денежный поток от операционной']) or (m['net_inc'] + m['da'] + d_dtl + d_nwc)
 
-        # Инвестиционный поток
         capex = -(get_val(df_bal, y, ['основные средства и нма (первоначальная']) - get_val(df_bal, y_prev, ['основные средства и нма (первоначальная']))
         d_lt_fin = -(get_val(df_bal, y, ['долгосрочные финансовые вложения']) - get_val(df_bal, y_prev, ['долгосрочные финансовые вложения']))
         icf = get_val(df_dds, y, ['чистый денежный поток от инвестиционной']) or (capex + d_lt_fin)
 
-        # Финансовый поток
-        new_loans = get_val(df_dds, y, ['поступления от привлечения'])
         d_lt_debt = get_val(df_bal, y, ['долгосрочные банковские займы']) - get_val(df_bal, y_prev, ['долгосрочные банковские займы'])
         d_st_debt = get_val(df_bal, y, ['краткосрочные займы']) - get_val(df_bal, y_prev, ['краткосрочные займы'])
         divs = -abs(get_val(df_dds, y, ['дивиденды, выплаченные']))
@@ -122,7 +120,6 @@ def compute_financial_model(df_opiu: pd.DataFrame, df_bal: pd.DataFrame, df_dds:
         fcff = ocf + capex
         cash_end = get_val(df_bal, y, ['денежные средства']) or (cash_prev + net_cf)
 
-        # Баланс на конец года
         cur_assets = cash_end + get_val(df_bal, y, ['дебиторская задолженность']) + get_val(df_bal, y, ['товарно-материальные запасы']) + get_val(df_bal, y, ['авансы выданные'])
         acc_da = abs(get_val(df_bal, y, ['накопленная амортизация'])) or (acc_da_prev + m['da'])
         net_ppe = get_val(df_bal, y, ['основные средства и нма (первоначальная']) - acc_da
@@ -145,6 +142,20 @@ def compute_financial_model(df_opiu: pd.DataFrame, df_bal: pd.DataFrame, df_dds:
         cash_prev, acc_da_prev, ret_earn_prev = cash_end, acc_da, ret_earn
 
     return model
+
+def ask_gemini_with_fallback(api_key: str, prompt_text: str) -> str:
+    client = genai.Client(api_key=api_key)
+    models_to_try = ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-3.5-flash', 'gemini-2.5-flash-lite']
+    last_error = ''
+    for model_name in models_to_try:
+        try:
+            response = client.models.generate_content(model=model_name, contents=prompt_text)
+            if response and response.text:
+                return response.text
+        except Exception as e:
+            last_error = str(e)
+            continue
+    raise RuntimeError(f'Модели ИИ временно недоступны. Последняя ошибка: {last_error}')
 st.sidebar.header('1. Источник данных')
 uploaded_file = st.sidebar.file_uploader('Загрузите файл отчетности (.xlsx)', type=['xlsx'])
 is_admin = st.session_state.get('is_admin', False)
@@ -157,17 +168,15 @@ if uploaded_file is not None:
     raw_sheets = read_excel_with_formulas(uploaded_file.getvalue())
     st.sidebar.success(f'Загружен файл: {uploaded_file.name}')
     for s_name, s_df in raw_sheets.items():
-        low = s_name.lower()
-        if any(k in low for k in ['опиу', 'прибыл', 'pnl']): df_opiu = s_df
-        elif any(k in low for k in ['баланс', 'balance']): df_bal = s_df
-        elif any(k in low for k in ['ддс', 'оддс', 'cash']): df_dds = s_df
-        elif any(k in low for k in ['мост', 'kpi']): df_kpi = s_df
-
-    s_list = list(raw_sheets.values())
-    if df_opiu.empty and len(s_list) >= 1: df_opiu = s_list[0]
-    if df_bal.empty and len(s_list) >= 2: df_bal = s_list[1]
-    if df_dds.empty and len(s_list) >= 3: df_dds = s_list[2]
-    if df_kpi.empty and len(s_list) >= 4: df_kpi = s_list[3]
+        first_col_text = ' '.join(s_df.iloc[:, 0].astype(str).str.lower().tolist())
+        if 'выручка от реализации' in first_col_text or 'себестоимость реализованной' in first_col_text:
+            df_opiu = s_df
+        elif 'дебиторская задолженность покупателей' in first_col_text or 'уставный капитал' in first_col_text:
+            df_bal = s_df
+        elif 'операционная деятельность' in first_col_text or 'косвенный метод' in first_col_text:
+            df_dds = s_df
+        elif 'мост:' in first_col_text or 'индекс качества прибыли' in first_col_text:
+            df_kpi = s_df
 
     if not is_admin:
         file_id = f'{uploaded_file.name}_{uploaded_file.size}'
@@ -264,7 +273,6 @@ with tab_ai:
     st.subheader('Анализ отчетности с помощью ИИ')
     api_key = st.secrets.get('ai', {}).get('gemini_api_key', '')
 
-    # Передаем ИИ и вычисленные сводные показатели, и исходные таблицы
     calc_summary_text = summary_df.to_string(index=False)
     raw_blocks = [f'=== {title} ===\n{t_df.to_string(index=False)}' for title, t_df in [('ОПиУ', df_opiu), ('БАЛАНС', df_bal), ('ОДДС', df_dds)] if not t_df.empty]
     full_data_text = f'=== РАССЧИТАННЫЕ ИТОГОВЫЕ ПОКАЗАТЕЛИ (тыс. тенге) ===\n{calc_summary_text}\n\n' + '\n\n'.join(raw_blocks)
@@ -276,15 +284,13 @@ with tab_ai:
             with st.spinner('ИИ анализирует отчетность компании...'):
                 prompt = f"""Ты — опытный финансовый директор. Проанализируй отчетность компании ТОО «Алатау ПромСнаб» за 2023–2025 гг. (в тыс. тенге). Дай четкий, профессиональный отчет на русском языке:
                 1. Динамика роста выручки, валовой рентабельности, EBITDA и чистой прибыли.
-                2. Мост ОПиУ -> ОДДС: почему операционный денежный поток (OCF) отличается от чистой прибыли (влияние роста дебиторки, запасов и кредиторки).
-                3. Финансовая устойчивость по Балансу: ликвидность, долговая нагрузка и рост собственного капитала.
+                2. Мост ОПиУ -> ОДДС: почему операционный поток отличается от чистой прибыли (дебиторка, запасы, кредиторка).
+                3. Финансовая устойчивость по Балансу: ликвидность, долговая нагрузка и собственный капитал.
                 4. Главные финансовые риски и 3 конкретные рекомендации на 2026 год.\n\nДанные:\n{full_data_text}"""
                 try:
-                    client = genai.Client(api_key=api_key)
-                    response = client.models.generate_content(model='gemini-3.8-flash', contents=prompt)
-                    st.session_state['ai_audit_result'] = response.text
+                    st.session_state['ai_audit_result'] = ask_gemini_with_fallback(api_key, prompt)
                 except Exception as e:
-                    st.error(f'❌ Ошибка при обращении к ИИ: {e}')
+                    st.error(f'❌ {e}')
 
         if 'ai_audit_result' in st.session_state:
             st.markdown(st.session_state['ai_audit_result'])
@@ -294,11 +300,10 @@ with tab_ai:
         if st.button('Спросить ИИ') and user_q.strip():
             with st.spinner('Анализирую...'):
                 try:
-                    client = genai.Client(api_key=api_key)
-                    q_resp = client.models.generate_content(model='gemini-3.8-flash', contents=f'Опираясь строго на эти данные компании:\n{full_data_text}\n\nОтветь на вопрос: {user_q}')
-                    st.info(q_resp.text)
+                    ans = ask_gemini_with_fallback(api_key, f'Опираясь строго на эти данные компании:\n{full_data_text}\n\nОтветь на вопрос: {user_q}')
+                    st.info(ans)
                 except Exception as e:
-                    st.error(f'❌ Ошибка: {e}')
+                    st.error(f'❌ {e}')
 
 st.sidebar.divider()
 with st.sidebar.expander('🔐 Режим администратора', expanded=is_admin):
