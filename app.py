@@ -408,8 +408,6 @@ with st.sidebar.expander('🔐 Режим администратора', expande
             if pwd_input == st.secrets.get('admin', {}).get('password', 'admin123'):
                 st.session_state['is_admin'] = True
                 st.rerun()
-            else:
-                st.error('Неверный пароль')
     else:
         write_mode = st.radio('Режим записи:', ['replace', 'append'], format_func=lambda x: 'Перезаписать' if x == 'replace' else 'Добавить')
         if st.button('📤 Сохранить все отчеты в Neon DB'):
@@ -418,3 +416,8 @@ with st.sidebar.expander('🔐 Режим администратора', expande
                     save_table_to_db(t_df, t_name, mode=write_mode)
                 st.cache_data.clear()
                 st.success('Все 4 таблицы сохранены в Neon DB!')
+            except Exception as e:
+                st.error(f'Ошибка БД: {e}')
+        if st.button('Выйти из режима админа'):
+            st.session_state['is_admin'] = False
+            st.rerun()
