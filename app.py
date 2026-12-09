@@ -28,7 +28,27 @@ def save_table_to_db(df_to_save: pd.DataFrame, table_name: str, mode: str = 'rep
         return
     df_to_save.to_sql(name=table_name, con=get_db_engine(), if_exists=mode, index=False)
 
-# --- ПУСТОЙ ШАБЛОН (ТОЛЬКО ЗАГОЛОВКИ, БЕЗ ЗАШИТЫХ ЦИФР) ---
+# --- УМНОЕ ЧТЕНИЕ EXCEL (ПРОПУСКАЕТ ШАПКИ И ПУСТЫЕ СТРОКИ) ---
+def read_excel_smart(excel_file, sheet_name) -> pd.DataFrame:
+    preview = pd.read_excel(excel_file, sheet_name=sheet_name, header=None, nrows=25)
+    best_row = 0
+    max_non_empty = 0
+
+    for idx, row in preview.iterrows():
+        non_empty = row.notna().sum()
+        if non_empty > max_non_empty:
+            max_non_empty = non_empty
+            best_row = idx
+
+    df = pd.read_excel(excel_file, sheet_name=sheet_name, header=best_row)
+    df = df.dropna(how='all', axis=1).dropna(how='all', axis=0)
+    df.columns = [
+        f'Колонка_{i+1}' if 'Unnamed' in str(col) else str(col).strip()
+        for i, col in enumerate(df.columns)
+    ]
+    return df
+
+# --- ПУСТОЙ ШАБЛОН (ТОЛЬКО ЗАГОЛОВКИ) ---
 def generate_empty_template() -> bytes:
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine='openpyxl') as writer:
@@ -73,14 +93,14 @@ if uploaded_file is not None:
     excel_data = pd.ExcelFile(uploaded_file)
     sheets = excel_data.sheet_names
 
+    # Используем умное чтение для каждого листа
     for s in sheets:
-        raw_sheets_dict[s] = pd.read_excel(excel_data, sheet_name=s)
+        raw_sheets_dict[s] = read_excel_smart(excel_data, s)
 
     s_dds = find_sheet_by_keywords(sheets, ['ддс', 'cash', 'кэш', 'движ', 'операц', 'выписк'])
     s_opiu = find_sheet_by_keywords(sheets, ['опиу', 'pnl', 'p&l', 'прибыл', 'убыт'])
     s_bal = find_sheet_by_keywords(sheets, ['баланс', 'balance', 'актив'])
 
-    # Если в файле 1 лист и он не распознался, отдаем его в ДДС
     if len(sheets) == 1 and not s_dds and not s_opiu and not s_bal:
         s_dds = sheets[0]
 
@@ -200,15 +220,3 @@ with tab_opiu:
         net_profit = gross_profit - indirect_exp - taxes
         margin = (net_profit / rev * 100) if rev > 0 else 0
 
-        ai_context_lines.append(f'ОПиУ: Выручка = {rev:,.0f}, Валовая прибыль = {gross_profit:,.0f}, Чистая прибыль = {net_profit:,.0f}, Рентабельность = {margin:.1f}%.')
-        ai_context_lines.append('Данные ОПиУ:\n' + df_opiu_clean.drop(columns=['Сумма_число']).to_string(index=False))
-
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric('Выручка', f'{rev:,.0f}')
-        m2.metric('Валовая прибыль', f'{gross_profit:,.0f}')
-        m3.metric('Чистая прибыль', f'{net_profit:,.0f}')
-        m4.metric('Рентабельность', f'{margin:.1f}%')
-
-        pnl_summary = df_opiu_clean.groupby(col_grp, as_index=False)['Сумма_число'].sum()
-        fig_pnl = px.bar(pnl_summary, x=col_grp, y='Сумма_число', color=col_grp, title='Структура ОПиУ', text_auto='.2s')
-        st.plotly_chart(fig_pnl, use_container_width=True)
