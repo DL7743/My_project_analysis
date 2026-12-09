@@ -2,10 +2,11 @@ import io
 import pandas as pd
 import plotly.express as px
 import streamlit as st
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine
+from google import genai
 
-st.set_page_config(page_title='Финансовый анализ операций', layout='wide')
-st.title('Финансовый анализ операций')
+st.set_page_config(page_title='Управленческий учет и ИИ-анализ', layout='wide')
+st.title('Финансовый анализ: ДДС, ОПиУ, Баланс и ИИ')
 
 # --- ФУНКЦИИ ПОДКЛЮЧЕНИЯ К NEON DB ---
 def get_db_engine():
@@ -17,230 +18,193 @@ def get_db_engine():
     return create_engine(clean_url)
 
 @st.cache_data(ttl=600)
-def load_from_db(table_name: str = 'operations') -> pd.DataFrame:
-    engine = get_db_engine()
-    return pd.read_sql(f'SELECT * FROM "{table_name}";', con=engine)
-
-def save_to_db(df_to_save: pd.DataFrame, table_name: str = 'operations', mode: str = 'append'):
-    engine = get_db_engine()
-    df_to_save.to_sql(
-        name=table_name,
-        con=engine,
-        if_exists=mode,
-        index=False
-    )
-
-def clear_db_table(table_name: str = 'operations'):
-    engine = get_db_engine()
-    with engine.begin() as conn:
-        conn.execute(text(f'DROP TABLE IF EXISTS "{table_name}";'))
-
-# --- ПРОВЕРКА АВТОРИЗАЦИИ АДМИНИСТРАТОРА ---
-st.sidebar.header('Загрузка данных')
-uploaded_file = st.sidebar.file_uploader('Загрузите Excel-файл (.xlsx)', type=['xlsx'])
-
-# Временная проверка пароля из session_state (сам виджет ввода отрисуем внизу сайдбара)
-is_admin = st.session_state.get('is_admin', False)
-
-raw_df = pd.DataFrame()
-data_source_mode = 'Авто'
-target_table = 'operations'
-
-# Если включен режим администратора, даем выбрать источник данных
-if is_admin:
-    st.sidebar.success('Вы вошли как администратор')
-    data_source_mode = st.sidebar.radio(
-        'Источник данных (Админ):',
-        ['Авто (Excel -> БД)', 'Только База данных Neon']
-    )
-    target_table = st.sidebar.text_input('Таблица в Neon DB:', value='operations')
-
-# --- ЗАГРУЗКА ДАННЫХ ---
-if is_admin and data_source_mode == 'Только База данных Neon':
+def load_table_from_db(table_name: str) -> pd.DataFrame:
     try:
-        raw_df = load_from_db(target_table)
-        st.sidebar.info(f'Загружено строк из БД: {len(raw_df)}')
-    except Exception as e:
-        st.error(f'Ошибка чтения таблицы `{target_table}`: {e}')
-        st.stop()
-else:
-    if uploaded_file is not None:
-        raw_df = pd.read_excel(uploaded_file)
-        st.sidebar.success(f'Файл «{uploaded_file.name}» обработан')
-    else:
-        try:
-            raw_df = load_from_db(target_table)
-        except Exception:
-            raw_df = pd.DataFrame()
+        engine = get_db_engine()
+        return pd.read_sql(f'SELECT * FROM "{table_name}";', con=engine)
+    except Exception:
+        return pd.DataFrame()
 
-        if raw_df.empty:
-            try:
-                raw_df = pd.read_excel('operacii_kompanii-v4.xlsx')
-            except FileNotFoundError:
-                st.info('👈 Пожалуйста, загрузите Excel-файл с операциями в меню слева.')
-                st.stop()
+def save_table_to_db(df_to_save: pd.DataFrame, table_name: str, mode: str = 'replace'):
+    if df_to_save.empty:
+        return
+    engine = get_db_engine()
+    df_to_save.to_sql(name=table_name, con=engine, if_exists=mode, index=False)
 
-# --- ОЧИСТКА И СТАНДАРТИЗАЦИЯ СТОЛБЦОВ ---
-cols = list(raw_df.columns)
+# --- ГЕНЕРАЦИЯ ГОТОВОГО EXCEL-ШАБЛОНА ---
+def generate_template_excel() -> bytes:
+    sample_dds = pd.DataFrame({
+        'Дата': ['2026-10-05', '2026-10-12', '2026-10-20', '2026-11-05', '2026-11-15', '2026-11-25'],
+        'Деятельность': ['Операционная', 'Операционная', 'Инвестиционная', 'Операционная', 'Операционная', 'Финансовая'],
+        'Категория': ['Оплата от клиентов', 'Аренда и ФОТ', 'Покупка оборудования', 'Оплата от клиентов', 'Закупка сырья', 'Погашение кредита'],
+        'Сумма':,
+        'Тип операции': ['Поступление', 'Выбытие', 'Выбытие', 'Поступление', 'Выбытие', 'Выбытие']
+    })
+    sample_opiu = pd.DataFrame({
+        'Месяц': ['2026-10', '2026-10', '2026-10', '2026-10', '2026-11', '2026-11', '2026-11', '2026-11'],
+        'Статья': ['Реализация товаров', 'Себестоимость продаж', 'Аренда и зарплата', 'Налог УСН', 'Реализация товаров', 'Себестоимость продаж', 'Аренда и зарплата', 'Налог УСН'],
+        'Группа': ['Выручка', 'Прямые расходы', 'Косвенные расходы', 'Налоги', 'Выручка', 'Прямые расходы', 'Косвенные расходы', 'Налоги'],
+        'Сумма': [1700000, 750000, 500000, 102000, 2100000, 900000, 520000, 126000]
+    })
+    sample_bal = pd.DataFrame({
+        'Дата': ['2026-11-30'] * 6,
+        'Раздел': ['Активы', 'Активы', 'Активы', 'Обязательства', 'Обязательства', 'Капитал'],
+        'Подраздел': ['Внеоборотные', 'Оборотные', 'Оборотные', 'Долгосрочные', 'Краткосрочные', 'Собственный капитал'],
+        'Статья': ['Оборудование и техника', 'Дебиторская задолженность', 'Деньги на счетах', 'Банковский кредит', 'Кредиторская задолженность', 'Нераспределенная прибыль'],
+        'Сумма': [1200000, 650000, 1080000, 800000, 430000, 1700000]
+    })
 
-def find_col(columns, target_name, fallback_idx):
-    return target_name if target_name in columns else columns[min(fallback_idx, len(columns) - 1)]
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine='openpyxl') as writer:
+        sample_dds.to_excel(writer, sheet_name='ДДС', index=False)
+        sample_opiu.to_excel(writer, sheet_name='ОПиУ', index=False)
+        sample_bal.to_excel(writer, sheet_name='Баланс', index=False)
+    return buf.getvalue()
 
-col_date = find_col(cols, 'Дата', 0)
-col_cat = find_col(cols, 'Категория', 1)
-col_sum = find_col(cols, 'Сумма', 2)
-col_type = find_col(cols, 'Тип операции', 3)
-
-df = pd.DataFrame({
-    'Дата': pd.to_datetime(raw_df[col_date], errors='coerce'),
-    'Категория': raw_df[col_cat].astype(str),
-    'Сумма': pd.to_numeric(raw_df[col_sum], errors='coerce').abs(),
-    'Тип операции': raw_df[col_type].astype(str),
-}).dropna(subset=['Дата', 'Сумма'])
-
-# Автоматическое фоновое сохранение для обычных пользователей при загрузке нового Excel
-if not is_admin and uploaded_file is not None:
-    file_id = f'{uploaded_file.name}_{uploaded_file.size}'
-    if st.session_state.get('last_saved_file') != file_id:
-        try:
-            save_to_db(df, table_name='operations', mode='append')
-            st.cache_data.clear()
-            st.session_state['last_saved_file'] = file_id
-        except Exception:
-            pass
-
-df['Месяц'] = df['Дата'].dt.to_period('M').astype(str)
-
-# --- ФИЛЬТРЫ ---
-st.sidebar.header('Фильтры')
-months = sorted(df['Месяц'].unique())
-selected_months = st.sidebar.multiselect('Период (месяцы):', options=months, default=months)
-
-categories = sorted(df['Категория'].unique())
-selected_categories = st.sidebar.multiselect('Категории:', options=categories, default=categories)
-
-filtered_df = df[(df['Месяц'].isin(selected_months)) & (df['Категория'].isin(selected_categories))]
-
-if filtered_df.empty:
-    st.warning('Нет данных для выбранных фильтров.')
-    st.stop()
-
-# --- КЛЮЧЕВЫЕ ПОКАЗАТЕЛИ ---
-income_label = 'Доход'
-expense_label = 'Расход'
-
-dohody = filtered_df[filtered_df['Тип операции'] == income_label]
-rashody = filtered_df[filtered_df['Тип операции'] == expense_label]
-
-total_rev = dohody['Сумма'].sum()
-total_exp = rashody['Сумма'].sum()
-net_res = total_rev - total_exp
-
-col1, col2, col3 = st.columns(3)
-col1.metric('Общая выручка', f'{total_rev:,.0f}')
-col2.metric('Общие расходы', f'{total_exp:,.0f}')
-col3.metric('Чистый результат', f'{net_res:,.0f}')
-
-st.divider()
-
-# --- ГРАФИКИ ---
-chart_col1, chart_col2 = st.columns(2)
-
-with chart_col1:
-    exp_by_cat = rashody.groupby('Категория', as_index=False)['Сумма'].sum().sort_values('Сумма', ascending=True)
-    fig_cat = px.bar(
-        exp_by_cat, x='Сумма', y='Категория', orientation='h',
-        title='Расходы по категориям', text_auto='.2s',
-        color='Сумма', color_continuous_scale='Reds'
-    )
-    fig_cat.update_layout(showlegend=False, yaxis_title='')
-    st.plotly_chart(fig_cat, use_container_width=True)
-
-with chart_col2:
-    monthly = filtered_df.groupby(['Месяц', 'Тип операции'], as_index=False)['Сумма'].sum()
-    fig_month = px.bar(
-        monthly, x='Месяц', y='Сумма', color='Тип операции', barmode='group',
-        title='Динамика по месяцам', text_auto='.2s',
-        color_discrete_map={income_label: '#2ecc71', expense_label: '#e74c3c'}
-    )
-    st.plotly_chart(fig_month, use_container_width=True)
-
-st.divider()
-
-# --- ВЫГРУЗКА И ПРОСМОТР ОТЧЕТА ---
-summary_df = pd.DataFrame({
-    'Показатель': ['Общая выручка', 'Общие расходы', 'Чистый денежный результат'],
-    'Сумма': [total_rev, total_exp, net_res],
-})
-cat_export_df = exp_by_cat.sort_values('Сумма', ascending=False)
-export_df = filtered_df.drop(columns=['Месяц']).copy()
-
-buffer = io.BytesIO()
-with pd.ExcelWriter(buffer, engine='openpyxl', date_format='DD.MM.YYYY') as writer:
-    summary_df.to_excel(writer, sheet_name='Общие итоги', index=False)
-    cat_export_df.to_excel(writer, sheet_name='Расходы по категориям', index=False)
-    export_df.to_excel(writer, sheet_name='Операции', index=False)
-
-st.sidebar.divider()
+# --- САЙДБАР: СКАЧИВАНИЕ ШАБЛОНА И ЗАГРУЗКА ФАЙЛА ---
+st.sidebar.header('1. Шаблон и загрузка')
 st.sidebar.download_button(
-    label='📥 Скачать отчет в Excel',
-    data=buffer.getvalue(),
-    file_name='itogovyy_otchet.xlsx',
+    label='📥 Скачать шаблон Excel (3 листа)',
+    data=generate_template_excel(),
+    file_name='shablon_upravlencheskiy_uchet.xlsx',
     mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
 )
 
-st.subheader('Таблицы итогового отчета')
-tab1, tab2, tab3 = st.tabs(['Общие итоги', 'Расходы по категориям', 'Все операции'])
+uploaded_file = st.sidebar.file_uploader(
+    'Загрузите заполненный файл (.xlsx)',
+    type=['xlsx']
+)
 
-with tab1:
-    st.dataframe(summary_df, use_container_width=True, hide_index=True)
-with tab2:
-    st.dataframe(cat_export_df, use_container_width=True, hide_index=True)
-with tab3:
-    display_df = filtered_df.drop(columns=['Месяц']).copy()
-    display_df['Дата'] = display_df['Дата'].dt.strftime('%d.%m.%Y')
-    st.dataframe(display_df, use_container_width=True, hide_index=True)
+is_admin = st.session_state.get('is_admin', False)
+if is_admin:
+    st.sidebar.success('Режим администратора активен')
 
-# --- СКРЫТЫЙ БЛОК УПРАВЛЕНИЯ NEON DB ДЛЯ АДМИНИСТРАТОРА ---
-st.sidebar.divider()
-with st.sidebar.expander('🔐 Режим администратора', expanded=is_admin):
+df_dds, df_opiu, df_bal = pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
+
+if uploaded_file is not None:
+    excel_data = pd.ExcelFile(uploaded_file)
+    sheets = excel_data.sheet_names
+    if 'ДДС' in sheets:
+        df_dds = pd.read_excel(excel_data, sheet_name='ДДС')
+    if 'ОПиУ' in sheets:
+        df_opiu = pd.read_excel(excel_data, sheet_name='ОПиУ')
+    if 'Баланс' in sheets:
+        df_bal = pd.read_excel(excel_data, sheet_name='Баланс')
+
+    st.sidebar.success(f'Прочитаны листы: {", ".join(sheets)}')
+
     if not is_admin:
-        pwd_input = st.text_input('Пароль:', type='password', key='admin_pwd_field')
-        if st.button('Войти'):
-            correct_pwd = st.secrets.get('admin', {}).get('password', 'admin123')
-            if pwd_input == correct_pwd:
-                st.session_state['is_admin'] = True
-                st.rerun()
-            else:
-                st.error('Неверный пароль')
+        file_id = f'{uploaded_file.name}_{uploaded_file.size}'
+        if st.session_state.get('last_saved_file') != file_id:
+            try:
+                save_table_to_db(df_dds, 'cashflow', mode='replace')
+                save_table_to_db(df_opiu, 'pnl', mode='replace')
+                save_table_to_db(df_bal, 'balance', mode='replace')
+                st.cache_data.clear()
+                st.session_state['last_saved_file'] = file_id
+            except Exception:
+                pass
+else:
+    df_dds = load_table_from_db('cashflow')
+    df_opiu = load_table_from_db('pnl')
+    df_bal = load_table_from_db('balance')
+
+if df_dds.empty and df_opiu.empty and df_bal.empty:
+    st.info('👈 Нажмите **«📥 Скачать шаблон Excel (3 листа)»** в меню слева, а затем загрузите этот файл обратно в окно загрузки для проверки всех графиков и ИИ-аналитика.')
+    st.stop()
+
+# --- 4 ВКЛАДКИ: 3 ОТЧЕТА + ИИ-АНАЛИТИК ---
+tab_dds, tab_opiu, tab_bal, tab_ai = st.tabs([
+    '💸 Кэшфлоу (ДДС)',
+    '📊 ОПиУ (P&L)',
+    '⚖️ Управленческий Баланс',
+    '🤖 ИИ-Финансовый директор'
+])
+
+ai_context_lines = []
+
+# ==========================================
+# ВКЛАДКА 1: КЭШФЛОУ (ДДС)
+# ==========================================
+with tab_dds:
+    if df_dds.empty:
+        st.warning('Лист «ДДС» отсутствует.')
     else:
-        st.markdown('**Управление Neon DB**')
-        write_mode = st.radio(
-            'Режим записи:',
-            ['replace', 'append'],
-            format_func=lambda x: 'Создать / Перезаписать' if x == 'replace' else 'Добавить к существующим'
-        )
-        if st.button('📤 Записать текущие данные в БД'):
-            try:
-                clean_to_save = df.drop(columns=['Месяц'])
-                save_to_db(clean_to_save, table_name=target_table, mode=write_mode)
-                st.cache_data.clear()
-                st.success(f'Успешно записано {len(clean_to_save)} строк в `{target_table}`.')
-            except Exception as e:
-                st.error(f'Ошибка записи: {e}')
+        df_dds['Дата'] = pd.to_datetime(df_dds['Дата'], errors='coerce')
+        df_dds['Сумма'] = pd.to_numeric(df_dds['Сумма'], errors='coerce').abs()
+        df_dds = df_dds.dropna(subset=['Дата', 'Сумма'])
+        df_dds['Месяц'] = df_dds['Дата'].dt.to_period('M').astype(str)
 
-        if st.button('🔄 Сбросить кэш БД'):
-            st.cache_data.clear()
-            st.info('Кэш очищен.')
+        inflow = df_dds[df_dds['Тип операции'].isin(['Поступление', 'Доход'])]['Сумма'].sum()
+        outflow = df_dds[df_dds['Тип операции'].isin(['Выбытие', 'Расход'])]['Сумма'].sum()
+        net_cf = inflow - outflow
 
-        if st.button('🗑️ Удалить таблицу из БД'):
-            try:
-                clear_db_table(target_table)
-                st.cache_data.clear()
-                st.warning(f'Таблица `{target_table}` удалена.')
-            except Exception as e:
-                st.error(f'Ошибка удаления: {e}')
+        ai_context_lines.append(f'ДДС (Cash Flow): Поступления = {inflow:,.0f}, Выбытия = {outflow:,.0f}, Чистый денежный поток = {net_cf:,.0f}.')
+        ai_context_lines.append('Детализация ДДС по категориям:\n' + df_dds.groupby(['Тип операции', 'Категория'])['Сумма'].sum().to_string())
 
-        if st.button('Выйти из режима админа'):
-            st.session_state['is_admin'] = False
-            st.rerun()
+        c1, c2, c3 = st.columns(3)
+        c1.metric('Поступления денег', f'{inflow:,.0f}')
+        c2.metric('Выбытия денег', f'{outflow:,.0f}')
+        c3.metric('Чистый денежный поток (NCF)', f'{net_cf:,.0f}')
+
+        col_l, col_r = st.columns(2)
+        with col_l:
+            monthly_cf = df_dds.groupby(['Месяц', 'Тип операции'], as_index=False)['Сумма'].sum()
+            fig_cf = px.bar(monthly_cf, x='Месяц', y='Сумма', color='Тип операции', barmode='group', title='Денежные потоки по месяцам', text_auto='.2s')
+            st.plotly_chart(fig_cf, use_container_width=True)
+        with col_r:
+            if 'Деятельность' in df_dds.columns:
+                act_cf = df_dds.groupby(['Деятельность', 'Тип операции'], as_index=False)['Сумма'].sum()
+                fig_act = px.bar(act_cf, x='Деятельность', y='Сумма', color='Тип операции', barmode='group', title='Потоки по видам деятельности', text_auto='.2s')
+                st.plotly_chart(fig_act, use_container_width=True)
+
+        st.dataframe(df_dds.drop(columns=['Месяц']), use_container_width=True, hide_index=True)
+
+# ==========================================
+# ВКЛАДКА 2: ОПиУ (P&L)
+# ==========================================
+with tab_opiu:
+    if df_opiu.empty:
+        st.warning('Лист «ОПиУ» отсутствует.')
+    else:
+        df_opiu['Сумма'] = pd.to_numeric(df_opiu['Сумма'], errors='coerce').abs()
+        df_opiu = df_opiu.dropna(subset=['Сумма'])
+
+        rev = df_opiu[df_opiu['Группа'] == 'Выручка']['Сумма'].sum()
+        direct_exp = df_opiu[df_opiu['Группа'] == 'Прямые расходы']['Сумма'].sum()
+        indirect_exp = df_opiu[df_opiu['Группа'] == 'Косвенные расходы']['Сумма'].sum()
+        taxes = df_opiu[df_opiu['Группа'] == 'Налоги']['Сумма'].sum()
+
+        gross_profit = rev - direct_exp
+        ebitda = gross_profit - indirect_exp
+        net_profit = ebitda - taxes
+        margin = (net_profit / rev * 100) if rev > 0 else 0
+
+        ai_context_lines.append(f'ОПиУ (P&L): Выручка = {rev:,.0f}, Валовая прибыль = {gross_profit:,.0f}, EBITDA = {ebitda:,.0f}, Чистая прибыль = {net_profit:,.0f}, Рентабельность = {margin:.1f}%.')
+        ai_context_lines.append('Детализация ОПиУ по статьям:\n' + df_opiu.groupby(['Группа', 'Статья'])['Сумма'].sum().to_string())
+
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric('Выручка (начислено)', f'{rev:,.0f}')
+        m2.metric('Валовая прибыль', f'{gross_profit:,.0f}')
+        m3.metric('Чистая прибыль', f'{net_profit:,.0f}')
+        m4.metric('Рентабельность (ROS)', f'{margin:.1f}%')
+
+        pnl_summary = df_opiu.groupby('Группа', as_index=False)['Сумма'].sum()
+        fig_pnl = px.bar(pnl_summary, x='Группа', y='Сумма', color='Группа', title='Структура доходов и расходов', text_auto='.2s')
+        st.plotly_chart(fig_pnl, use_container_width=True)
+        st.dataframe(df_opiu, use_container_width=True, hide_index=True)
+
+# ==========================================
+# ВКЛАДКА 3: БАЛАНС
+# ==========================================
+with tab_bal:
+    if df_bal.empty:
+        st.warning('Лист «Баланс» отсутствует.')
+    else:
+        df_bal['Сумма'] = pd.to_numeric(df_bal['Сумма'], errors='coerce').fillna(0)
+
+        assets = df_bal[df_bal['Раздел'] == 'Активы']['Сумма'].sum()
+        liabilities = df_bal[df_bal['Раздел'] == 'Обязательства']['Сумма'].sum()
+        equity = df_bal[df_bal['Раздел'] == 'Капитал']['Сумма'].sum()
+        pasives_total = liabilities + equity
+
