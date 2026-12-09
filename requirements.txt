@@ -37,3 +37,5 @@ websockets==17.4
 sqlalchemy
 psycopg2-binary
 psycopg
+google-genai
+google-genai
