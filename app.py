@@ -66,6 +66,23 @@ def get_val(df: pd.DataFrame, year_str: str, keywords: list) -> float:
             return clean_num(matches.iloc[0][val_cols[0]])
     return 0.0
 
+def set_cell_val(df: pd.DataFrame, year_str: str, keywords: list, value: float):
+    if df.empty:
+        return
+    name_col = df.columns[0]
+    val_cols = [c for c in df.columns if year_str in str(c)]
+    if not val_cols:
+        return
+    val_col = val_cols[0]
+    names_lower = df[name_col].astype(str).str.lower().str.strip()
+    for kw in keywords:
+        matches = df[names_lower.str.contains(kw.lower(), regex=False)]
+        if not matches.empty:
+            idx = matches.index[0]
+            if pd.isna(df.at[idx, val_col]) or clean_num(df.at[idx, val_col]) == 0.0:
+                df.at[idx, val_col] = round(value, 1)
+            break
+
 def compute_financial_model(df_opiu: pd.DataFrame, df_bal: pd.DataFrame, df_dds: pd.DataFrame) -> dict:
     model = {}
     years = ['2022', '2023', '2024', '2025']
@@ -73,11 +90,11 @@ def compute_financial_model(df_opiu: pd.DataFrame, df_bal: pd.DataFrame, df_dds:
     for y in ['2023', '2024', '2025']:
         rev = get_val(df_opiu, y, ['выручка от реализации'])
         cogs = abs(get_val(df_opiu, y, ['себестоимость реализованной']))
-        gross = get_val(df_opiu, y, ['валовая прибыль']) or (rev - cogs)
+        gross = rev - cogs
         comm = abs(get_val(df_opiu, y, ['коммерческие расходы']))
         admin = abs(get_val(df_opiu, y, ['административные расходы']))
         opex = comm + admin
-        ebitda = get_val(df_opiu, y, ['ebitda']) or (gross - opex)
+        ebitda = gross - opex
         da = abs(get_val(df_opiu, y, ['амортизация основных средств']))
         ebit = ebitda - da
         fin_inc = get_val(df_opiu, y, ['процентные доходы'])
@@ -85,12 +102,40 @@ def compute_financial_model(df_opiu: pd.DataFrame, df_bal: pd.DataFrame, df_dds:
         fx = get_val(df_opiu, y, ['курсовые разницы'])
         ebt = ebit + fin_inc - fin_exp + fx
         tax = round(ebt * 0.20, 1) if ebt > 0 else 0.0
-        net_inc = get_val(df_opiu, y, ['чистая прибыль']) or (ebt - tax)
+        net_inc = ebt - tax
+
+        set_cell_val(df_opiu, y, ['валовая прибыль'], gross)
+        set_cell_val(df_opiu, y, ['валовая рентабельность'], (gross / rev * 100) if rev else 0)
+        set_cell_val(df_opiu, y, ['итого операционные расходы'], -opex)
+        set_cell_val(df_opiu, y, ['ebitda'], ebitda)
+        set_cell_val(df_opiu, y, ['рентабельность по ebitda'], (ebitda / rev * 100) if rev else 0)
+        set_cell_val(df_opiu, y, ['операционная прибыль (ebit)'], ebit)
+        set_cell_val(df_opiu, y, ['прибыль до налогообложения'], ebt)
+        set_cell_val(df_opiu, y, ['корпоративный подоходный налог'], -tax)
+        set_cell_val(df_opiu, y, ['чистая прибыль'], net_inc)
+        set_cell_val(df_opiu, y, ['чистая рентабельность'], (net_inc / rev * 100) if rev else 0)
+
         model[y] = {'rev': rev, 'cogs': cogs, 'gross': gross, 'opex': opex, 'ebitda': ebitda, 'da': da, 'ebit': ebit, 'fin_inc': fin_inc, 'fin_exp': fin_exp, 'ebt': ebt, 'tax': tax, 'net_inc': net_inc}
 
     cash_prev = get_val(df_bal, '2022', ['денежные средства'])
     acc_da_prev = abs(get_val(df_bal, '2022', ['накопленная амортизация']))
     ret_earn_prev = get_val(df_bal, '2022', ['нераспределенная прибыль'])
+
+    cur_22 = cash_prev + get_val(df_bal, '2022', ['дебиторская задолженность']) + get_val(df_bal, '2022', ['товарно-материальные запасы']) + get_val(df_bal, '2022', ['авансы выданные'])
+    ppe_22 = get_val(df_bal, '2022', ['основные средства и нма (первоначальная']) - acc_da_prev
+    lt_22 = ppe_22 + get_val(df_bal, '2022', ['долгосрочные финансовые вложения'])
+    set_cell_val(df_bal, '2022', ['итого краткосрочные активы'], cur_22)
+    set_cell_val(df_bal, '2022', ['остаточная стоимость ос'], ppe_22)
+    set_cell_val(df_bal, '2022', ['итого долгосрочные активы'], lt_22)
+    set_cell_val(df_bal, '2022', ['баланс (итого активы)'], cur_22 + lt_22)
+
+    eq_22 = get_val(df_bal, '2022', ['уставный капитал']) + get_val(df_bal, '2022', ['резервный капитал']) + ret_earn_prev
+    ltl_22 = get_val(df_bal, '2022', ['долгосрочные банковские займы']) + get_val(df_bal, '2022', ['отложенные налоговые обязательства'])
+    stl_22 = get_val(df_bal, '2022', ['краткосрочные займы']) + get_val(df_bal, '2022', ['кредиторская задолженность']) + get_val(df_bal, '2022', ['задолженность по налогам']) + get_val(df_bal, '2022', ['авансы полученные'])
+    set_cell_val(df_bal, '2022', ['итого собственный капитал'], eq_22)
+    set_cell_val(df_bal, '2022', ['итого долгосрочные обязательства'], ltl_22)
+    set_cell_val(df_bal, '2022', ['итого краткосрочные обязательства'], stl_22)
+    set_cell_val(df_bal, '2022', ['баланс (итого капитал'], eq_22 + ltl_22 + stl_22)
 
     for idx, y in enumerate(['2023', '2024', '2025']):
         y_prev = years[idx]
@@ -104,58 +149,37 @@ def compute_financial_model(df_opiu: pd.DataFrame, df_bal: pd.DataFrame, df_dds:
         d_adv_in = get_val(df_bal, y, ['авансы полученные']) - get_val(df_bal, y_prev, ['авансы полученные'])
         d_dtl = get_val(df_bal, y, ['отложенные налоговые обязательства']) - get_val(df_bal, y_prev, ['отложенные налоговые обязательства'])
 
+        ocf_before_wc = m['net_inc'] + m['da'] + m['tax'] + m['fin_exp'] - m['fin_inc'] + d_dtl
         d_nwc = d_ar + d_inv + d_adv_out + d_ap + d_tax_pay + d_adv_in
-        ocf = get_val(df_dds, y, ['чистый денежный поток от операционной']) or (m['net_inc'] + m['da'] + d_dtl + d_nwc)
+        ocf_before_tax = ocf_before_wc + d_nwc
+        ocf = ocf_before_tax - m['tax'] - m['fin_exp'] + m['fin_inc']
 
         capex = -(get_val(df_bal, y, ['основные средства и нма (первоначальная']) - get_val(df_bal, y_prev, ['основные средства и нма (первоначальная']))
         d_lt_fin = -(get_val(df_bal, y, ['долгосрочные финансовые вложения']) - get_val(df_bal, y_prev, ['долгосрочные финансовые вложения']))
-        icf = get_val(df_dds, y, ['чистый денежный поток от инвестиционной']) or (capex + d_lt_fin)
+        icf = capex + d_lt_fin
 
+        new_loans = get_val(df_dds, y, ['поступления от привлечения'])
         d_lt_debt = get_val(df_bal, y, ['долгосрочные банковские займы']) - get_val(df_bal, y_prev, ['долгосрочные банковские займы'])
         d_st_debt = get_val(df_bal, y, ['краткосрочные займы']) - get_val(df_bal, y_prev, ['краткосрочные займы'])
+        repay_lt = d_lt_debt - new_loans
+        repay_st = d_st_debt
         divs = -abs(get_val(df_dds, y, ['дивиденды, выплаченные']))
-        fcf = get_val(df_dds, y, ['чистый денежный поток от финансовой']) or (d_lt_debt + d_st_debt + divs)
+        fcf = new_loans + repay_lt + repay_st + divs
 
         net_cf = ocf + icf + fcf
         fcff = ocf + capex
-        cash_end = get_val(df_bal, y, ['денежные средства']) or (cash_prev + net_cf)
+        cash_end = cash_prev + net_cf
 
-        cur_assets = cash_end + get_val(df_bal, y, ['дебиторская задолженность']) + get_val(df_bal, y, ['товарно-материальные запасы']) + get_val(df_bal, y, ['авансы выданные'])
-        acc_da = abs(get_val(df_bal, y, ['накопленная амортизация'])) or (acc_da_prev + m['da'])
-        net_ppe = get_val(df_bal, y, ['основные средства и нма (первоначальная']) - acc_da
-        lt_assets = net_ppe + get_val(df_bal, y, ['долгосрочные финансовые вложения'])
-        tot_assets = get_val(df_bal, y, ['баланс (итого активы)']) or (cur_assets + lt_assets)
-
-        res_cap = get_val(df_bal, y, ['резервный капитал'])
-        d_res = res_cap - get_val(df_bal, y_prev, ['резервный капитал'])
-        ret_earn = get_val(df_bal, y, ['нераспределенная прибыль']) or (ret_earn_prev + m['net_inc'] + divs - d_res)
-        equity = get_val(df_bal, y, ['уставный капитал']) + res_cap + ret_earn
-        lt_liab = get_val(df_bal, y, ['долгосрочные банковские займы']) + get_val(df_bal, y, ['отложенные налоговые обязательства'])
-        st_liab = get_val(df_bal, y, ['краткосрочные займы']) + get_val(df_bal, y, ['кредиторская задолженность']) + get_val(df_bal, y, ['задолженность по налогам']) + get_val(df_bal, y, ['авансы полученные'])
-        tot_passives = equity + lt_liab + st_liab
-
-        model[y].update({
-            'ocf': ocf, 'icf': icf, 'fcf': fcf, 'net_cf': net_cf, 'fcff': fcff, 'd_nwc': d_nwc,
-            'cash_end': cash_end, 'cur_assets': cur_assets, 'lt_assets': lt_assets, 'tot_assets': tot_assets,
-            'equity': equity, 'lt_liab': lt_liab, 'st_liab': st_liab, 'tot_passives': tot_passives
-        })
-        cash_prev, acc_da_prev, ret_earn_prev = cash_end, acc_da, ret_earn
-
-    return model
-
-def ask_gemini_with_fallback(api_key: str, prompt_text: str) -> str:
-    client = genai.Client(api_key=api_key)
-    models_to_try = ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-3.5-flash', 'gemini-2.5-flash-lite']
-    last_error = ''
-    for model_name in models_to_try:
-        try:
-            response = client.models.generate_content(model=model_name, contents=prompt_text)
-            if response and response.text:
-                return response.text
-        except Exception as e:
-            last_error = str(e)
-            continue
-    raise RuntimeError(f'Модели ИИ временно недоступны. Последняя ошибка: {last_error}')
+        set_cell_val(df_dds, y, ['чистая прибыль отчетного периода'], m['net_inc'])
+        set_cell_val(df_dds, y, ['(+) амортизация'], m['da'])
+        set_cell_val(df_dds, y, ['(+) начисленный корпоративный'], m['tax'])
+        set_cell_val(df_dds, y, ['(+) начисленные процентные расходы'], m['fin_exp'])
+        set_cell_val(df_dds, y, ['(-) начисленные процентные доходы'], -m['fin_inc'])
+        set_cell_val(df_dds, y, ['(+) изменение отложенных'], d_dtl)
+        set_cell_val(df_dds, y, ['операционный денежный поток до изменения'], ocf_before_wc)
+        set_cell_val(df_dds, y, ['изменение дебиторской'], d_ar)
+        set_cell_val(df_dds, y, ['изменение товарно-материальных'], d_inv)
+        set_cell_val(df_dds, y, ['изменение авансов выданных'], d_adv_out)
 st.sidebar.header('1. Источник данных')
 uploaded_file = st.sidebar.file_uploader('Загрузите файл отчетности (.xlsx)', type=['xlsx'])
 is_admin = st.session_state.get('is_admin', False)
