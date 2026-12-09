@@ -2,31 +2,27 @@ import io
 import pandas as pd
 import plotly.express as px
 import streamlit as st
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 
-st.set_page_config(page_title='Универсальный финансовый дашборд', layout='wide')
+st.set_page_config(page_title='Финансовый анализ операций', layout='wide')
 st.title('Финансовый анализ операций')
 
-# --- ФУНКЦИИ РАБОТЫ С NEON DB ---
-
-
-def get_neon_engine():
-    # Берем ссылку из Secrets и приводим к формату postgresql+psycopg2://
-    raw_url = st.secrets["connections"]["neon"]["url"]
-    clean_url = raw_url.replace("postgresql://", "postgresql+psycopg2://")
-    clean_url = clean_url.replace("postgres://", "postgresql+psycopg2://")
-    # Убираем channel_binding, если Neon добавил его в конец ссылки
-    if "&channel_binding=require" in clean_url:
-        clean_url = clean_url.replace("&channel_binding=require", "")
+# --- ФУНКЦИИ ПОДКЛЮЧЕНИЯ К NEON DB ---
+def get_db_engine():
+    raw_url = st.secrets['connections']['neon']['url']
+    clean_url = raw_url.replace('postgresql://', 'postgresql+psycopg2://')
+    clean_url = clean_url.replace('postgres://', 'postgresql+psycopg2://')
+    if '&channel_binding=require' in clean_url:
+        clean_url = clean_url.replace('&channel_binding=require', '')
     return create_engine(clean_url)
 
 @st.cache_data(ttl=600)
-def load_data_from_neon(table_name: str) -> pd.DataFrame:
-    engine = get_neon_engine()
+def load_from_db(table_name: str = 'operations') -> pd.DataFrame:
+    engine = get_db_engine()
     return pd.read_sql(f'SELECT * FROM "{table_name}";', con=engine)
 
-def save_to_neon(df_to_save: pd.DataFrame, table_name: str, mode: str = 'replace'):
-    engine = get_neon_engine()
+def save_to_db(df_to_save: pd.DataFrame, table_name: str = 'operations', mode: str = 'append'):
+    engine = get_db_engine()
     df_to_save.to_sql(
         name=table_name,
         con=engine,
@@ -34,100 +30,94 @@ def save_to_neon(df_to_save: pd.DataFrame, table_name: str, mode: str = 'replace
         index=False
     )
 
+def clear_db_table(table_name: str = 'operations'):
+    engine = get_db_engine()
+    with engine.begin() as conn:
+        conn.execute(text(f'DROP TABLE IF EXISTS "{table_name}";'))
 
-# --- 1. ВЫБОР ИСТОЧНИКА ДАННЫХ ---
-st.sidebar.header('1. Источник данных')
-data_source = st.sidebar.radio(
-    'Откуда брать данные:',
-    ['Загрузить Excel (.xlsx)', 'Демо-файл', 'База данных Neon']
-)
+# --- ПРОВЕРКА АВТОРИЗАЦИИ АДМИНИСТРАТОРА ---
+st.sidebar.header('Загрузка данных')
+uploaded_file = st.sidebar.file_uploader('Загрузите Excel-файл (.xlsx)', type=['xlsx'])
 
-raw_df = None
-table_name = 'operations'  # Имя таблицы в базе по умолчанию
+# Временная проверка пароля из session_state (сам виджет ввода отрисуем внизу сайдбара)
+is_admin = st.session_state.get('is_admin', False)
 
-if data_source == 'База данных Neon':
-    table_name = st.sidebar.text_input('Имя таблицы в БД:', value='operations')
-    if st.sidebar.button('🔄 Обновить данные из БД'):
-        st.cache_data.clear()
+raw_df = pd.DataFrame()
+data_source_mode = 'Авто'
+target_table = 'operations'
+
+# Если включен режим администратора, даем выбрать источник данных
+if is_admin:
+    st.sidebar.success('Вы вошли как администратор')
+    data_source_mode = st.sidebar.radio(
+        'Источник данных (Админ):',
+        ['Авто (Excel -> БД)', 'Только База данных Neon']
+    )
+    target_table = st.sidebar.text_input('Таблица в Neon DB:', value='operations')
+
+# --- ЗАГРУЗКА ДАННЫХ ---
+if is_admin and data_source_mode == 'Только База данных Neon':
     try:
-        raw_df = load_data_from_neon(table_name)
-        st.sidebar.success(f'Загружено строк из БД: {len(raw_df)}')
+        raw_df = load_from_db(target_table)
+        st.sidebar.info(f'Загружено строк из БД: {len(raw_df)}')
     except Exception as e:
-        st.error(f'Не удалось прочитать таблицу `{table_name}`. Возможно, она еще не создана. Сначала загрузите Excel и нажмите кнопку сохранения в БД.\n\nДетали: {e}')
+        st.error(f'Ошибка чтения таблицы `{target_table}`: {e}')
         st.stop()
-
-elif data_source == 'Загрузить Excel (.xlsx)':
-    uploaded_file = st.sidebar.file_uploader('Выберите файл (.xlsx)', type=['xlsx'])
+else:
     if uploaded_file is not None:
         raw_df = pd.read_excel(uploaded_file)
-        st.sidebar.success(f'Загружен файл: {uploaded_file.name}')
+        st.sidebar.success(f'Файл «{uploaded_file.name}» обработан')
     else:
-        st.info('Загрузите Excel-файл в меню слева, чтобы просмотреть аналитику или отправить данные в Neon DB.')
-        st.stop()
+        try:
+            raw_df = load_from_db(target_table)
+        except Exception:
+            raw_df = pd.DataFrame()
 
-else:
-    try:
-        raw_df = pd.read_excel('operacii_kompanii-v4.xlsx')
-        st.sidebar.info('Используется демо-файл: operacii_kompanii-v4.xlsx')
-    except FileNotFoundError:
-        st.error('Демо-файл не найден. Выберите загрузку Excel или Базу данных.')
-        st.stop()
+        if raw_df.empty:
+            try:
+                raw_df = pd.read_excel('operacii_kompanii-v4.xlsx')
+            except FileNotFoundError:
+                st.info('👈 Пожалуйста, загрузите Excel-файл с операциями в меню слева.')
+                st.stop()
 
-# --- 2. НАСТРОЙКА СООТВЕТСТВИЯ СТОЛБЦОВ ---
+# --- ОЧИСТКА И СТАНДАРТИЗАЦИЯ СТОЛБЦОВ ---
 cols = list(raw_df.columns)
 
-def get_default_index(columns, target_name, fallback=0):
-    return columns.index(target_name) if target_name in columns else fallback
+def find_col(columns, target_name, fallback_idx):
+    return target_name if target_name in columns else columns[min(fallback_idx, len(columns) - 1)]
 
-with st.sidebar.expander('2. Настройка столбцов таблицы', expanded=False):
-    col_date = st.selectbox('Столбец с датой:', cols, index=get_default_index(cols, 'Дата', 0))
-    col_cat = st.selectbox('Столбец с категорией:', cols, index=get_default_index(cols, 'Категория', min(1, len(cols) - 1)))
-    col_sum = st.selectbox('Столбец с суммой:', cols, index=get_default_index(cols, 'Сумма', min(2, len(cols) - 1)))
-    col_type = st.selectbox('Столбец с типом операции:', cols, index=get_default_index(cols, 'Тип операции', min(3, len(cols) - 1)))
+col_date = find_col(cols, 'Дата', 0)
+col_cat = find_col(cols, 'Категория', 1)
+col_sum = find_col(cols, 'Сумма', 2)
+col_type = find_col(cols, 'Тип операции', 3)
 
-# Приводим выбранные столбцы к единому стандарту и очищаем данные
 df = pd.DataFrame({
     'Дата': pd.to_datetime(raw_df[col_date], errors='coerce'),
     'Категория': raw_df[col_cat].astype(str),
     'Сумма': pd.to_numeric(raw_df[col_sum], errors='coerce').abs(),
     'Тип операции': raw_df[col_type].astype(str),
-})
+}).dropna(subset=['Дата', 'Сумма'])
 
-df = df.dropna(subset=['Дата', 'Сумма'])
-
-# --- БЛОК ЭКСПОРТА В NEON DB (показывается, если открыт Excel или Демо-файл) ---
-if data_source != 'База данных Neon':
-    with st.sidebar.expander('💾 Отправка в Neon DB', expanded=True):
-        target_table = st.text_input('Имя таблицы в Neon:', value='operations')
-        write_mode = st.radio(
-            'Режим записи:',
-            ['replace', 'append'],
-            format_func=lambda x: 'Создать / Перезаписать' if x == 'replace' else 'Добавить к существующим'
-        )
-        if st.button('📤 Сохранить в Neon DB'):
-            try:
-                with st.spinner('Создание таблицы и загрузка данных...'):
-                    save_to_neon(df, target_table, mode=write_mode)
-                    st.cache_data.clear()
-                st.success(f'Готово! {len(df)} строк записано в таблицу `{target_table}`.')
-            except Exception as e:
-                st.error(f'Ошибка при записи в БД: {e}')
+# Автоматическое фоновое сохранение для обычных пользователей при загрузке нового Excel
+if not is_admin and uploaded_file is not None:
+    file_id = f'{uploaded_file.name}_{uploaded_file.size}'
+    if st.session_state.get('last_saved_file') != file_id:
+        try:
+            save_to_db(df, table_name='operations', mode='append')
+            st.cache_data.clear()
+            st.session_state['last_saved_file'] = file_id
+        except Exception:
+            pass
 
 df['Месяц'] = df['Дата'].dt.to_period('M').astype(str)
 
-# Определяем значения Дохода и Расхода
-unique_types = list(df['Тип операции'].unique())
-with st.sidebar.expander('3. Значения доходов и расходов', expanded=False):
-    income_label = st.selectbox('Что считать доходом:', unique_types, index=get_default_index(unique_types, 'Доход', 0))
-    expense_label = st.selectbox('Что считать расходом:', unique_types, index=get_default_index(unique_types, 'Расход', min(1, len(unique_types) - 1)))
-
-# --- 3. ФИЛЬТРЫ ПО МЕСЯЦАМ И КАТЕГОРИЯМ ---
-st.sidebar.header('4. Фильтры')
+# --- ФИЛЬТРЫ ---
+st.sidebar.header('Фильтры')
 months = sorted(df['Месяц'].unique())
-selected_months = st.sidebar.multiselect('Выберите месяцы:', options=months, default=months)
+selected_months = st.sidebar.multiselect('Период (месяцы):', options=months, default=months)
 
 categories = sorted(df['Категория'].unique())
-selected_categories = st.sidebar.multiselect('Выберите категории:', options=categories, default=categories)
+selected_categories = st.sidebar.multiselect('Категории:', options=categories, default=categories)
 
 filtered_df = df[(df['Месяц'].isin(selected_months)) & (df['Категория'].isin(selected_categories))]
 
@@ -135,7 +125,10 @@ if filtered_df.empty:
     st.warning('Нет данных для выбранных фильтров.')
     st.stop()
 
-# --- 4. КЛЮЧЕВЫЕ ПОКАЗАТЕЛИ ---
+# --- КЛЮЧЕВЫЕ ПОКАЗАТЕЛИ ---
+income_label = 'Доход'
+expense_label = 'Расход'
+
 dohody = filtered_df[filtered_df['Тип операции'] == income_label]
 rashody = filtered_df[filtered_df['Тип операции'] == expense_label]
 
@@ -150,7 +143,7 @@ col3.metric('Чистый результат', f'{net_res:,.0f}')
 
 st.divider()
 
-# --- 5. ГРАФИКИ PLOTLY ---
+# --- ГРАФИКИ ---
 chart_col1, chart_col2 = st.columns(2)
 
 with chart_col1:
@@ -174,7 +167,7 @@ with chart_col2:
 
 st.divider()
 
-# --- 6. ВЫГРУЗКА И ПРОСМОТР ОТЧЕТА ---
+# --- ВЫГРУЗКА И ПРОСМОТР ОТЧЕТА ---
 summary_df = pd.DataFrame({
     'Показатель': ['Общая выручка', 'Общие расходы', 'Чистый денежный результат'],
     'Сумма': [total_rev, total_exp, net_res],
@@ -207,3 +200,47 @@ with tab3:
     display_df = filtered_df.drop(columns=['Месяц']).copy()
     display_df['Дата'] = display_df['Дата'].dt.strftime('%d.%m.%Y')
     st.dataframe(display_df, use_container_width=True, hide_index=True)
+
+# --- СКРЫТЫЙ БЛОК УПРАВЛЕНИЯ NEON DB ДЛЯ АДМИНИСТРАТОРА ---
+st.sidebar.divider()
+with st.sidebar.expander('🔐 Режим администратора', expanded=is_admin):
+    if not is_admin:
+        pwd_input = st.text_input('Пароль:', type='password', key='admin_pwd_field')
+        if st.button('Войти'):
+            correct_pwd = st.secrets.get('admin', {}).get('password', 'admin123')
+            if pwd_input == correct_pwd:
+                st.session_state['is_admin'] = True
+                st.rerun()
+            else:
+                st.error('Неверный пароль')
+    else:
+        st.markdown('**Управление Neon DB**')
+        write_mode = st.radio(
+            'Режим записи:',
+            ['replace', 'append'],
+            format_func=lambda x: 'Создать / Перезаписать' if x == 'replace' else 'Добавить к существующим'
+        )
+        if st.button('📤 Записать текущие данные в БД'):
+            try:
+                clean_to_save = df.drop(columns=['Месяц'])
+                save_to_db(clean_to_save, table_name=target_table, mode=write_mode)
+                st.cache_data.clear()
+                st.success(f'Успешно записано {len(clean_to_save)} строк в `{target_table}`.')
+            except Exception as e:
+                st.error(f'Ошибка записи: {e}')
+
+        if st.button('🔄 Сбросить кэш БД'):
+            st.cache_data.clear()
+            st.info('Кэш очищен.')
+
+        if st.button('🗑️ Удалить таблицу из БД'):
+            try:
+                clear_db_table(target_table)
+                st.cache_data.clear()
+                st.warning(f'Таблица `{target_table}` удалена.')
+            except Exception as e:
+                st.error(f'Ошибка удаления: {e}')
+
+        if st.button('Выйти из режима админа'):
+            st.session_state['is_admin'] = False
+            st.rerun()
