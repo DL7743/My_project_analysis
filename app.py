@@ -1,19 +1,17 @@
 import io
+import openpyxl
 import pandas as pd
 import plotly.express as px
 import streamlit as st
 from sqlalchemy import create_engine
 from google import genai
 
-st.set_page_config(page_title='Универсальный финансовый анализ и ИИ', layout='wide')
-st.title('Финансовый анализ: ДДС, ОПиУ, Баланс и ИИ')
+st.set_page_config(page_title='Финансовый анализ — ТОО «Алатау ПромСнаб»', layout='wide')
+st.title('Управленческий финансовый анализ: ОПиУ, Баланс, ОДДС и ИИ')
 
-# --- ПОДКЛЮЧЕНИЕ К NEON DB ---
 def get_db_engine():
     raw_url = st.secrets['connections']['neon']['url']
-    clean_url = raw_url.replace('postgresql://', 'postgresql+psycopg2://').replace('postgres://', 'postgresql+psycopg2://')
-    if '&channel_binding=require' in clean_url:
-        clean_url = clean_url.replace('&channel_binding=require', '')
+    clean_url = raw_url.replace('postgresql://', 'postgresql+psycopg2://').replace('postgres://', 'postgresql+psycopg2://').replace('&channel_binding=require', '')
     return create_engine(clean_url)
 
 @st.cache_data(ttl=600)
@@ -24,198 +22,214 @@ def load_table_from_db(table_name: str) -> pd.DataFrame:
         return pd.DataFrame()
 
 def save_table_to_db(df_to_save: pd.DataFrame, table_name: str, mode: str = 'replace'):
-    if df_to_save.empty:
-        return
-    df_to_save.to_sql(name=table_name, con=get_db_engine(), if_exists=mode, index=False)
+    if not df_to_save.empty:
+        df_to_save.to_sql(name=table_name, con=get_db_engine(), if_exists=mode, index=False)
 
-# --- УМНОЕ ЧТЕНИЕ И ОЧИСТКА ДАННЫХ ---
-def read_excel_smart(excel_file, sheet_name) -> pd.DataFrame:
-    preview = pd.read_excel(excel_file, sheet_name=sheet_name, header=None, nrows=25)
-    best_row = 0
-    max_non_empty = 0
+def read_excel_with_formulas(file_bytes: bytes) -> dict:
+    wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True)
+    result_sheets = {}
+    for sheet_name in wb.sheetnames:
+        ws = wb[sheet_name]
+        rows = list(ws.iter_rows(values_only=True))
+        if not rows:
+            continue
+        best_idx = max(range(min(12, len(rows))), key=lambda i: sum(1 for c in rows[i] if c is not None and str(c).strip() != ''))
+        headers = [f'Колонка_{j+1}' if (h is None or str(h).strip() == '') else str(h).strip() for j, h in enumerate(rows[best_idx])]
+        df = pd.DataFrame(rows[best_idx + 1:], columns=headers).dropna(how='all', axis=0).dropna(how='all', axis=1)
+        result_sheets[sheet_name] = df
+    return result_sheets
 
-    for idx, row in preview.iterrows():
-        non_empty = row.notna().sum()
-        if non_empty > max_non_empty:
-            max_non_empty = non_empty
-            best_row = idx
+def clean_num(val) -> float:
+    if val is None or pd.isna(val):
+        return 0.0
+    try:
+        return float(str(val).replace('\xa0', '').replace(' ', '').replace(',', '.').replace('%', ''))
+    except ValueError:
+        return 0.0
 
-    df = pd.read_excel(excel_file, sheet_name=sheet_name, header=best_row)
-    df = df.dropna(how='all', axis=1).dropna(how='all', axis=0)
-    df.columns = [
-        f'Колонка_{i+1}' if 'Unnamed' in str(col) else str(col).strip()
-        for i, col in enumerate(df.columns)
-    ]
-    return remove_total_rows(df)
-
-def remove_total_rows(df: pd.DataFrame) -> pd.DataFrame:
+def get_metric_val(df: pd.DataFrame, year_str: str, keywords: list) -> float:
     if df.empty:
-        return df
-    mask = df.astype(str).apply(
-        lambda col: col.str.lower().str.contains(r'\bитого\b|\bвсего\b|\btotal\b', regex=True)
-    ).any(axis=1)
-    return df[~mask]
+        return 0.0
+    name_col = df.columns[0]
+    val_cols = [c for c in df.columns if year_str in str(c)]
+    if not val_cols:
+        return 0.0
+    names_lower = df[name_col].astype(str).str.lower().str.strip()
+    for kw in keywords:
+        matches = df[names_lower.str.contains(kw.lower(), regex=False)]
+        if not matches.empty:
+            return clean_num(matches.iloc[0][val_cols[0]])
+    return 0.0
 
-def clean_number_column(series: pd.Series) -> pd.Series:
-    cleaned = (
-        series.astype(str)
-        .str.replace('\xa0', '', regex=False)
-        .str.replace(' ', '', regex=False)
-        .str.replace(',', '.', regex=False)
-    )
-    return pd.to_numeric(cleaned, errors='coerce')
-
-def find_col_index(columns: list, keywords: list, fallback_idx: int = 0) -> int:
-    for idx, col in enumerate(columns):
-        for kw in keywords:
-            if kw.lower() in str(col).lower():
-                return idx
-    return min(fallback_idx, max(0, len(columns) - 1))
-
-def find_sheet_index(sheet_options: list, keywords: list) -> int:
-    for idx, s in enumerate(sheet_options):
-        for kw in keywords:
-            if kw.lower() in s.lower():
-                return idx
-    return 0
-
-# --- САЙДБАР: ЗАГРУЗКА ФАЙЛА И ВЫБОР ЛИСТОВ ---
 st.sidebar.header('1. Источник данных')
-uploaded_file = st.sidebar.file_uploader('Загрузите Excel-файл (.xlsx)', type=['xlsx'])
-
+uploaded_file = st.sidebar.file_uploader('Загрузите файл отчетности (.xlsx)', type=['xlsx'])
 is_admin = st.session_state.get('is_admin', False)
 if is_admin:
     st.sidebar.success('Режим администратора активен')
 
-df_dds, df_opiu, df_bal = pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
-raw_sheets_dict = {}
+df_opiu, df_bal, df_dds, df_kpi = pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
 
 if uploaded_file is not None:
-    excel_data = pd.ExcelFile(uploaded_file)
-    sheets = excel_data.sheet_names
-
-    for s in sheets:
-        raw_sheets_dict[s] = read_excel_smart(excel_data, s)
-
+    raw_sheets = read_excel_with_formulas(uploaded_file.getvalue())
     st.sidebar.success(f'Загружен файл: {uploaded_file.name}')
+    for s_name, s_df in raw_sheets.items():
+        low = s_name.lower()
+        if any(k in low for k in ['опиу', 'прибыл', 'pnl']): df_opiu = s_df
+        elif any(k in low for k in ['баланс', 'balance']): df_bal = s_df
+        elif any(k in low for k in ['ддс', 'оддс', 'cash']): df_dds = s_df
+        elif any(k in low for k in ['мост', 'kpi']): df_kpi = s_df
 
-    # Пользователь сам видит и может поменять, какой лист за какой отчет отвечает
-    sheet_choices = ['— Не использовать —'] + sheets
-    with st.sidebar.expander('2. Выбор листов для отчетов', expanded=True):
-        sel_dds = st.selectbox('Лист для Кэшфлоу (ДДС):', sheet_choices, index=find_sheet_index(sheet_choices, ['ддс', 'cash', 'кэш', 'движ', 'операц', 'выписк']))
-        sel_opiu = st.selectbox('Лист для ОПиУ (P&L):', sheet_choices, index=find_sheet_index(sheet_choices, ['опиу', 'pnl', 'p&l', 'прибыл', 'убыт', 'доход']))
-        sel_bal = st.selectbox('Лист для Баланса:', sheet_choices, index=find_sheet_index(sheet_choices, ['баланс', 'balance', 'актив', 'осв']))
-
-    if sel_dds != '— Не использовать —':
-        df_dds = raw_sheets_dict[sel_dds]
-    if sel_opiu != '— Не использовать —':
-        df_opiu = raw_sheets_dict[sel_opiu]
-    if sel_bal != '— Не использовать —':
-        df_bal = raw_sheets_dict[sel_bal]
+    s_list = list(raw_sheets.values())
+    if df_opiu.empty and len(s_list) >= 1: df_opiu = s_list[0]
+    if df_bal.empty and len(s_list) >= 2: df_bal = s_list[1]
+    if df_dds.empty and len(s_list) >= 3: df_dds = s_list[2]
+    if df_kpi.empty and len(s_list) >= 4: df_kpi = s_list[3]
 
     if not is_admin:
-        file_id = f'{uploaded_file.name}_{uploaded_file.size}_{sel_dds}_{sel_opiu}_{sel_bal}'
+        file_id = f'{uploaded_file.name}_{uploaded_file.size}'
         if st.session_state.get('last_saved_file') != file_id:
             try:
-                save_table_to_db(df_dds, 'cashflow', mode='replace')
-                save_table_to_db(df_opiu, 'pnl', mode='replace')
-                save_table_to_db(df_bal, 'balance', mode='replace')
+                for t_df, t_name in [(df_opiu, 'pnl'), (df_bal, 'balance'), (df_dds, 'cashflow'), (df_kpi, 'kpi_bridge')]:
+                    save_table_to_db(t_df, t_name, mode='replace')
                 st.cache_data.clear()
                 st.session_state['last_saved_file'] = file_id
             except Exception:
                 pass
 else:
-    df_dds = load_table_from_db('cashflow')
-    df_opiu = load_table_from_db('pnl')
-    df_bal = load_table_from_db('balance')
+    df_opiu, df_bal, df_dds, df_kpi = load_table_from_db('pnl'), load_table_from_db('balance'), load_table_from_db('cashflow'), load_table_from_db('kpi_bridge')
 
-if df_dds.empty and df_opiu.empty and df_bal.empty and not raw_sheets_dict:
-    st.info('👈 Загрузите Excel-файл в меню слева, чтобы построить графики и провести ИИ-аудит.')
+if df_opiu.empty and df_bal.empty and df_dds.empty:
+    st.info('👈 Загрузите Excel-файл отчетности в меню слева.')
     st.stop()
 
-# --- 4 ВКЛАДКИ ---
-tab_dds, tab_opiu, tab_bal, tab_ai = st.tabs([
-    '💸 Кэшфлоу (ДДС)',
-    '📊 ОПиУ (P&L)',
-    '⚖️ Управленческий Баланс',
-    '🤖 ИИ-Финансовый директор'
-])
+years = ['2023', '2024', '2025']
+st.sidebar.header('2. Отчетный год')
+sel_year = st.sidebar.selectbox('Выберите год:', years, index=2)
 
-# ==========================================
-# ВКЛАДКА 1: КЭШФЛОУ (ДДС)
-# ==========================================
-with tab_dds:
-    if df_dds.empty:
-        st.info('Выберите лист для ДДС в левом меню в разделе «2. Выбор листов для отчетов».')
-    else:
-        cols = list(df_dds.columns)
-        with st.expander('⚙️ Настроить столбцы ДДС', expanded=False):
-            c1, c2, c3, c4 = st.columns(4)
-            col_date = c1.selectbox('Дата:', cols, index=find_col_index(cols, ['дата', 'date', 'период'], 0), key='dds_d')
-            col_cat = c2.selectbox('Категория:', cols, index=find_col_index(cols, ['категор', 'статья', 'назначен', 'описан'], 1), key='dds_c')
-            col_sum = c3.selectbox('Сумма:', cols, index=find_col_index(cols, ['сумм', 'amount', 'итого', 'оборот'], 2), key='dds_s')
-            col_type = c4.selectbox('Тип (Приход/Расход):', cols, index=find_col_index(cols, ['тип', 'вид', 'направлен'], 3), key='dds_t')
+tab_opiu, tab_bal, tab_dds, tab_kpi, tab_ai = st.tabs(['📊 ОПиУ', '⚖️ Баланс', '💸 ОДДС', '🌉 Мост и KPI', '🤖 ИИ-Финдиректор'])
 
-        clean_dds = pd.DataFrame({
-            'Дата': pd.to_datetime(df_dds[col_date], errors='coerce'),
-            'Категория': df_dds[col_cat].astype(str),
-            'Сумма': clean_number_column(df_dds[col_sum]).abs(),
-            'Тип операции': df_dds[col_type].astype(str)
-        }).dropna(subset=['Дата', 'Сумма'])
-
-        clean_dds['Месяц'] = clean_dds['Дата'].dt.to_period('M').astype(str)
-
-        in_mask = clean_dds['Тип операции'].str.lower().str.contains('поступ|доход|приход|inflow|plus|\+')
-        out_mask = clean_dds['Тип операции'].str.lower().str.contains('выбыт|расход|списан|outflow|minus|\-')
-
-        inflow = clean_dds[in_mask]['Сумма'].sum()
-        outflow = clean_dds[out_mask]['Сумма'].sum()
-        net_cf = inflow - outflow
-
-        m1, m2, m3 = st.columns(3)
-        m1.metric('Поступления', f'{inflow:,.0f}')
-        m2.metric('Выбытия', f'{outflow:,.0f}')
-        m3.metric('Чистый денежный поток', f'{net_cf:,.0f}')
-
-        col_l, col_r = st.columns(2)
-        with col_l:
-            monthly_cf = clean_dds.groupby(['Месяц', 'Тип операции'], as_index=False)['Сумма'].sum()
-            fig_cf = px.bar(monthly_cf, x='Месяц', y='Сумма', color='Тип операции', barmode='group', title='Динамика по месяцам', text_auto='.2s')
-            st.plotly_chart(fig_cf, use_container_width=True)
-        with col_r:
-            exp_cat = clean_dds[out_mask].groupby('Категория', as_index=False)['Сумма'].sum().sort_values('Сумма', ascending=True)
-            fig_cat = px.bar(exp_cat, x='Сумма', y='Категория', orientation='h', title='Выбытия по категориям', text_auto='.2s')
-            st.plotly_chart(fig_cat, use_container_width=True)
-
-        st.dataframe(clean_dds.drop(columns=['Месяц']), use_container_width=True, hide_index=True)
-
-# ==========================================
-# ВКЛАДКА 2: ОПиУ (P&L)
-# ==========================================
 with tab_opiu:
-    if df_opiu.empty:
-        st.info('Выберите лист для ОПиУ в левом меню в разделе «2. Выбор листов для отчетов».')
+    if not df_opiu.empty:
+        rev = get_metric_val(df_opiu, sel_year, ['выручка от реализации'])
+        cogs = abs(get_metric_val(df_opiu, sel_year, ['себестоимость реализованной']))
+        gross = get_metric_val(df_opiu, sel_year, ['валовая прибыль']) or (rev - cogs)
+        ebitda = get_metric_val(df_opiu, sel_year, ['ebitda']) or (gross - abs(get_metric_val(df_opiu, sel_year, ['коммерческие расходы'])) - abs(get_metric_val(df_opiu, sel_year, ['административные расходы'])))
+        net_inc = get_metric_val(df_opiu, sel_year, ['чистая прибыль'])
+
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric(f'Выручка ({sel_year})', f'{rev:,.0f} тыс. ₸')
+        c2.metric('Валовая прибыль', f'{gross:,.0f} тыс. ₸')
+        c3.metric('EBITDA', f'{ebitda:,.0f} тыс. ₸')
+        c4.metric('Чистая прибыль', f'{net_inc:,.0f} тыс. ₸')
+
+        chart_data = []
+        for y in years:
+            r_y = get_metric_val(df_opiu, y, ['выручка от реализации'])
+            g_y = get_metric_val(df_opiu, y, ['валовая прибыль']) or (r_y - abs(get_metric_val(df_opiu, y, ['себестоимость реализованной'])))
+            e_y = get_metric_val(df_opiu, y, ['ebitda'])
+            n_y = get_metric_val(df_opiu, y, ['чистая прибыль'])
+            chart_data.extend([{'Год': f'{y} г.', 'Показатель': k, 'Сумма': v} for k, v in [('Выручка', r_y), ('Валовая прибыль', g_y), ('EBITDA', e_y), ('Чистая прибыль', n_y)]])
+        st.plotly_chart(px.bar(pd.DataFrame(chart_data), x='Год', y='Сумма', color='Показатель', barmode='group', title='Динамика ОПиУ', text_auto='.2s'), use_container_width=True)
+        st.dataframe(df_opiu, use_container_width=True, hide_index=True)
+
+with tab_bal:
+    if not df_bal.empty:
+        b1, b2, b3, b4 = st.columns(4)
+        b1.metric(f'Активы (31.12.{sel_year})', f"{get_metric_val(df_bal, sel_year, ['баланс (итого активы)', 'итого активы']):,.0f} тыс. ₸")
+        b2.metric('Оборотные активы', f"{get_metric_val(df_bal, sel_year, ['итого краткосрочные активы']):,.0f} тыс. ₸")
+        b3.metric('Собственный капитал', f"{get_metric_val(df_bal, sel_year, ['итого собственный капитал']):,.0f} тыс. ₸")
+        b4.metric('Денежные средства', f"{get_metric_val(df_bal, sel_year, ['денежные средства']):,.0f} тыс. ₸")
+
+        bal_chart = []
+        for y in years:
+            for lbl, kws in [('Оборотные активы', ['итого краткосрочные активы']), ('Внеоборотные активы', ['итого долгосрочные активы']), ('Собственный капитал', ['итого собственный капитал']), ('Обязательства', ['итого долгосрочные обязательства'])]:
+                bal_chart.append({'Дата': f'31.12.{y}', 'Раздел': lbl, 'Сумма': get_metric_val(df_bal, y, kws)})
+        st.plotly_chart(px.bar(pd.DataFrame(bal_chart), x='Дата', y='Сумма', color='Раздел', barmode='group', title='Структура Баланса', text_auto='.2s'), use_container_width=True)
+        st.dataframe(df_bal, use_container_width=True, hide_index=True)
+with tab_dds:
+    if not df_dds.empty:
+        d1, d2, d3, d4 = st.columns(4)
+        d1.metric(f'Операционный поток ({sel_year})', f"{get_metric_val(df_dds, sel_year, ['чистый денежный поток от операционной']):,.0f} тыс. ₸")
+        d2.metric('Инвестиционный поток', f"{get_metric_val(df_dds, sel_year, ['чистый денежный поток от инвестиционной']):,.0f} тыс. ₸")
+        d3.metric('Финансовый поток', f"{get_metric_val(df_dds, sel_year, ['чистый денежный поток от финансовой']):,.0f} тыс. ₸")
+        d4.metric('Свободный поток (FCFF)', f"{get_metric_val(df_dds, sel_year, ['свободный денежный поток фирмы']):,.0f} тыс. ₸")
+
+        cf_chart = []
+        for y in years:
+            for lbl, kws in [('Операционный (OCF)', ['чистый денежный поток от операционной']), ('Инвестиционный (ICF)', ['чистый денежный поток от инвестиционной']), ('Финансовый (FCF)', ['чистый денежный поток от финансовой'])]:
+                cf_chart.append({'Год': f'{y} г.', 'Вид деятельности': lbl, 'Сумма': get_metric_val(df_dds, y, kws)})
+        st.plotly_chart(px.bar(pd.DataFrame(cf_chart), x='Год', y='Сумма', color='Вид деятельности', barmode='group', title='Денежные потоки (ОДДС)', text_auto='.2s'), use_container_width=True)
+        st.dataframe(df_dds, use_container_width=True, hide_index=True)
+
+with tab_kpi:
+    if df_kpi.empty:
+        st.info('Лист с мостом ОПиУ-ОДДС и KPI не найден в файле.')
     else:
-        cols = list(df_opiu.columns)
-        with st.expander('⚙️ Настроить столбцы ОПиУ', expanded=True):
-            c1, c2 = st.columns(2)
-            col_grp = c1.selectbox('Столбец с названием статьи / группы:', cols, index=find_col_index(cols, ['групп', 'статья', 'наимен', 'раздел', 'тип'], 0), key='opiu_g')
-            col_sum = c2.selectbox('Столбец с суммой:', cols, index=find_col_index(cols, ['сумм', 'amount', 'итого', 'оборот'], len(cols) - 1), key='opiu_s')
+        st.subheader('Сверка прибыли и денежного потока + Финансовые коэффициенты')
+        st.dataframe(df_kpi, use_container_width=True, hide_index=True)
 
-        df_opiu['Сумма_число'] = clean_number_column(df_opiu[col_sum]).abs()
-        df_opiu_clean = df_opiu.dropna(subset=['Сумма_число'])
+with tab_ai:
+    st.subheader('Анализ отчетности с помощью ИИ')
+    api_key = st.secrets.get('ai', {}).get('gemini_api_key', '')
+    ai_blocks = [f'=== {title} ===\n{t_df.to_string(index=False)}' for title, t_df in [('ОПиУ', df_opiu), ('БАЛАНС', df_bal), ('ОДДС', df_dds), ('МОСТ И KPI', df_kpi)] if not t_df.empty]
 
-        grp_lower = df_opiu_clean[col_grp].astype(str).str.lower()
-        rev = df_opiu_clean[grp_lower.str.contains('выруч|доход|реализ|продаж')]['Сумма_число'].sum()
-        direct_exp = df_opiu_clean[grp_lower.str.contains('прям|себестоим|закуп')]['Сумма_число'].sum()
-        indirect_exp = df_opiu_clean[grp_lower.str.contains('косвен|постоян|операц|аренд|фот|зарплат|расход')]['Сумма_число'].sum()
-        taxes = df_opiu_clean[grp_lower.str.contains('налог|кпн|ипн|ндс')]['Сумма_число'].sum()
+    if not api_key:
+        st.error('❌ API-ключ ИИ не найден! Добавьте в Secrets:\n\n[ai]\ngemini_api_key = "ваш_ключ"')
+    elif not ai_blocks:
+        st.warning('Нет данных для анализа. Загрузите файл в меню слева.')
+    else:
+        full_data_text = '\n\n'.join(ai_blocks)
+        if st.button('🔍 Сформировать полный финансовый аудит за 2023–2025 гг.', type='primary'):
+            with st.spinner('ИИ анализирует отчетность компании...'):
+                prompt = f"""Ты — опытный финансовый директор. Проанализируй отчетность компании (ОПиУ, Баланс, ОДДС, Мост KPI) за 2023–2025 гг. (тыс. тенге). Дай четкий отчет на русском языке:
+                1. Динамика роста выручки, валовой рентабельности, EBITDA и чистой прибыли.
+                2. Мост ОПиУ -> ОДДС: почему операционный поток отличается от чистой прибыли (дебиторка, запасы, кредиторка).
+                3. Финансовая устойчивость по Балансу: ликвидность, долговая нагрузка и собственный капитал.
+                4. Главные риски и 3 конкретные управленческие рекомендации.\n\nДанные:\n{full_data_text}"""
+                try:
+                    client = genai.Client(api_key=api_key)
+                    try:
+                        response = client.models.generate_content(model='gemini-2.5-flash', contents=prompt)
+                    except Exception:
+                        response = client.models.generate_content(model='gemini-2.0-flash', contents=prompt)
+                    st.session_state['ai_audit_result'] = response.text
+                except Exception as e:
+                    st.error(f'❌ Ошибка при обращении к ИИ: {e}')
 
-        gross_profit = rev - direct_exp
-        net_profit = gross_profit - indirect_exp - taxes
-        margin = (net_profit / rev * 100) if rev > 0 else 0
+        if 'ai_audit_result' in st.session_state:
+            st.markdown(st.session_state['ai_audit_result'])
 
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric('Выручка', f'{rev:,.0f}')
-        m2.metric('Валовая прибыль', f'{gross_profit:,.0f}')
-        m3.metric('Чистая прибыль', f'{net_profit:,.0f}')
+        st.divider()
+        user_q = st.text_input('Задайте любой вопрос по отчетности:')
+        if st.button('Спросить ИИ') and user_q.strip():
+            with st.spinner('Анализирую...'):
+                try:
+                    client = genai.Client(api_key=api_key)
+                    q_resp = client.models.generate_content(model='gemini-2.5-flash', contents=f'Опираясь строго на эти данные:\n{full_data_text}\n\nОтветь на вопрос: {user_q}')
+                    st.info(q_resp.text)
+                except Exception as e:
+                    st.error(f'❌ Ошибка: {e}')
+
+st.sidebar.divider()
+with st.sidebar.expander('🔐 Режим администратора', expanded=is_admin):
+    if not is_admin:
+        pwd_input = st.text_input('Пароль:', type='password', key='admin_pwd_field')
+        if st.button('Войти'):
+            if pwd_input == st.secrets.get('admin', {}).get('password', 'admin123'):
+                st.session_state['is_admin'] = True
+                st.rerun()
+            else:
+                st.error('Неверный пароль')
+    else:
+        write_mode = st.radio('Режим записи:', ['replace', 'append'], format_func=lambda x: 'Перезаписать' if x == 'replace' else 'Добавить')
+        if st.button('📤 Сохранить все отчеты в Neon DB'):
+            try:
+                for t_df, t_name in [(df_opiu, 'pnl'), (df_bal, 'balance'), (df_dds, 'cashflow'), (df_kpi, 'kpi_bridge')]:
+                    save_table_to_db(t_df, t_name, mode=write_mode)
+                st.cache_data.clear()
+                st.success('Все 4 таблицы сохранены в Neon DB!')
+            except Exception as e:
+                st.error(f'Ошибка БД: {e}')
+        if st.button('Выйти из режима админа'):
+            st.session_state['is_admin'] = False
+            st.rerun()
