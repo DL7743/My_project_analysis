@@ -277,6 +277,51 @@ function preparePrintReport() {
   }
 }
 
+async function downloadPdf() {
+  if (!currentReport) return;
+  if (!window.html2pdf) {
+    showNotice('Не удалось загрузить PDF-модуль. Проверьте подключение к интернету и попробуйте снова.', true);
+    return;
+  }
+
+  const button = document.querySelector('#print-trigger');
+  const originalLabel = button.textContent;
+  const container = document.querySelector('#print-report');
+  const sourceName = currentFile?.name.replace(/\.[^.]+$/, '') || 'financial-report';
+  const filename = `${sourceName}-report.pdf`.replace(/[^\p{L}\p{N}_.-]+/gu, '-');
+  preparePrintReport();
+  container.classList.add('is-exporting');
+  const exportHeight = Math.ceil(container.scrollHeight);
+  button.disabled = true;
+  button.textContent = 'Готовлю PDF…';
+
+  try {
+    await window.html2pdf().set({
+      margin: 8,
+      filename,
+      image: { type: 'jpeg', quality: 0.96 },
+      html2canvas: {
+        scale: 2,
+        useCORS: true,
+        backgroundColor: '#ffffff',
+        width: 1120,
+        height: exportHeight,
+        windowWidth: 1120,
+        windowHeight: exportHeight,
+      },
+      jsPDF: { unit: 'mm', format: 'a4', orientation: 'landscape' },
+      pagebreak: { mode: ['css', 'legacy'] },
+    }).from(container).save();
+    showNotice(`PDF сохранён: ${filename}`);
+  } catch (error) {
+    showNotice('Не удалось создать PDF. Попробуйте ещё раз или воспользуйтесь печатью браузера.', true);
+  } finally {
+    container.classList.remove('is-exporting');
+    button.disabled = false;
+    button.textContent = originalLabel;
+  }
+}
+
 function chartValues(key) {
   return activePeriods().map((period) => {
     const metrics = currentReport.model?.[period.key] || {};
@@ -431,10 +476,6 @@ document.querySelector('#question-input').addEventListener('keydown', (event) =>
   if (event.key === 'Enter') document.querySelector('#ask-button').click();
 });
 document.querySelector('#save-button').addEventListener('click', saveToDatabase);
-document.querySelector('#print-trigger').addEventListener('click', () => {
-  if (!currentReport) return;
-  preparePrintReport();
-  window.print();
-});
+document.querySelector('#print-trigger').addEventListener('click', downloadPdf);
 
 loadFromDatabase();
