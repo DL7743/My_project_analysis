@@ -1,7 +1,8 @@
-streamlit
-pandas
-plotly
-openpyxl
-sqlalchemy
-psycopg2-binary
-google-genai
+fastapi>=0.115,<1
+google-genai>=1,<2
+openpyxl>=3.1,<4
+pandas>=2.2,<3
+psycopg2-binary>=2.9,<3
+python-multipart>=0.0.20
+sqlalchemy>=2,<3
+xlrd>=2,<3

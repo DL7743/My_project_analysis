@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+.neon
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.xlsx
+app.py
+.DS_Store
