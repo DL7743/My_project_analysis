@@ -1,12 +1,12 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import APIRouter, HTTPException
 
 from api_common import load_report_from_database
 
 
-app = FastAPI()
+router = APIRouter()
 
 
-@app.get('/')
+@router.get('/api/report/')
 def get_report():
     try:
         return load_report_from_database()

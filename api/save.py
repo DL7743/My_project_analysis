@@ -1,15 +1,15 @@
 import hmac
 import os
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
 from api_common import report_from_excel, save_report_to_database
 
 
-app = FastAPI()
+router = APIRouter()
 
 
-@app.post('/')
+@router.post('/api/save/')
 async def save_report(
     file: UploadFile = File(...),
     admin_password: str = Form(...),

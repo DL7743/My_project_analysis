@@ -1,13 +1,13 @@
 # Vercel deployment
 
-The Vercel app is the static dashboard in `index.html` plus Python serverless functions in `api/`. Shared calculations live in `finance_core.py`; `app.py` re-exports their public helpers and is excluded from deployment.
+The Vercel app uses the single FastAPI entrypoint `server:app`, configured in `pyproject.toml`. It serves the dashboard assets and includes the API routers from `api/`. Shared calculations live in `finance_core.py`; `app.py` re-exports their public helpers and is excluded from deployment.
 
 ## Deploy
 
 1. Import this repository into Vercel and use the repository root as the project root.
 2. Set the Python version to 3.12 if Vercel does not read `.python-version` automatically.
 3. Add the environment variables below in Vercel Project Settings. Add them to every environment where the app should run.
-4. Deploy. Vercel serves `index.html` and installs the API dependencies from `requirements.txt`.
+4. Deploy. Vercel loads `server:app` and installs dependencies from `requirements.txt`.
 
 | Variable | Required | Purpose |
 | --- | --- | --- |

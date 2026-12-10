@@ -1,12 +1,12 @@
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import APIRouter, File, HTTPException, UploadFile
 
 from api_common import report_from_excel
 
 
-app = FastAPI()
+router = APIRouter()
 
 
-@app.post('/')
+@router.post('/api/analyze/')
 async def analyze(file: UploadFile = File(...)):
     if not file.filename or not file.filename.lower().endswith(('.xlsx', '.xlsm', '.xls')):
         raise HTTPException(status_code=415, detail='Поддерживаются файлы Excel .xlsx, .xlsm и .xls.')

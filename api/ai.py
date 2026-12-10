@@ -1,10 +1,10 @@
 import os
 
-from fastapi import FastAPI, HTTPException
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 
-app = FastAPI()
+router = APIRouter()
 
 
 class AnalysisRequest(BaseModel):
@@ -12,7 +12,7 @@ class AnalysisRequest(BaseModel):
     question: str = Field(default='', max_length=2000)
 
 
-@app.post('/')
+@router.post('/api/ai/')
 def analyze_with_ai(request: AnalysisRequest):
     api_key = os.getenv('GEMINI_API_KEY', '').strip()
     if not api_key:
