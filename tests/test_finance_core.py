@@ -1,9 +1,11 @@
 import io
 import unittest
+from unittest.mock import MagicMock, patch
 
 import pandas as pd
 from openpyxl import Workbook
 
+from api_common import save_report_to_database
 from finance_core import build_report, compute_financial_model, get_periods, read_excel_sheets
 
 
@@ -44,6 +46,68 @@ class FinanceCoreTests(unittest.TestCase):
         self.assertEqual(report['summary'][0]['Кв. 1 / 2024'], 200)
         self.assertEqual(report['tables']['sheet:Sales by Region']['title'], 'Sales by Region')
 
+    def test_reconciliation_sheet_gets_calculated_values(self):
+        workbook = Workbook()
+        pnl = workbook.active
+        pnl.title = 'Income Statement'
+        pnl.append(['Metric', '2022', '2023'])
+        pnl.append(['Revenue', 100, 120])
+        pnl.append(['Cost of goods sold', -50, -60])
+        pnl.append(['Selling expenses', -5, -5])
+        pnl.append(['Administrative expenses', -5, -5])
+        pnl.append(['Depreciation', -2, -2])
+
+        balance = workbook.create_sheet('Balance Sheet')
+        balance.append(['Account', '2022', '2023'])
+        for row in [
+            ['Cash and cash equivalents', 20, 25], ['Accounts receivable', 10, 12],
+            ['Inventories', 8, 9], ['Advances paid', 2, 2],
+            ['Property plant and equipment', 50, 55], ['Accumulated depreciation', -10, -12],
+            ['Share capital', 20, 20], ['Reserve capital', 2, 2],
+            ['Retained earnings', 15, 20], ['Long-term loans', 10, 10],
+            ['Short-term loans', 5, 5], ['Accounts payable', 8, 9],
+        ]:
+            balance.append(row)
+
+        cashflow = workbook.create_sheet('Cash Flow Statement')
+        cashflow.append(['Line item', '2022', '2023'])
+        cashflow.append(['Operating activities', 0, 0])
+
+        reconciliation = workbook.create_sheet('Сверка ОПиУ-ОДДС и KPI')
+        reconciliation.append(['Financial reconciliation'])
+        reconciliation.append(['Показатель / Статья сверки', '2022 г.', '2023 г.', 'Комментарий'])
+        for label in [
+            'Чистая прибыль по ОПиУ (Net Income)',
+            '(+) Неденежная амортизация (D&A) и Δ ОНО',
+            '(-/+) Отток денег в оборотный капитал (Δ NWC)',
+            'Операционный денежный поток (OCF по ОДДС)',
+            'Разница между OCF и Чистой прибылью (OCF - Net Income)',
+            'Индекс качества прибыли (OCF / Net Income)',
+            'Валовая рентабельность (Gross Margin)',
+            'Рентабельность по EBITDA (EBITDA Margin)',
+            'Чистая рентабельность (Net Margin)',
+            'Рентабельность собственного капитала (ROE)',
+            'Коэффициент текущей ликвидности (Current Ratio)',
+            'Чистый долг (Net Debt), тыс. тенге',
+            'Долговая нагрузка (Net Debt / EBITDA)',
+        ]:
+            reconciliation.append([label, None, None, ''])
+
+        stream = io.BytesIO()
+        workbook.save(stream)
+        report = build_report(read_excel_sheets(stream.getvalue(), 'report.xlsx'))
+        table = report['tables']['kpi']
+        rows = {row[table['columns'][0]]: row for row in table['rows']}
+
+        for label in [
+            'Чистая прибыль по ОПиУ (Net Income)',
+            'Операционный денежный поток (OCF по ОДДС)',
+            'Индекс качества прибыли (OCF / Net Income)',
+            'Коэффициент текущей ликвидности (Current Ratio)',
+            'Чистый долг (Net Debt), тыс. тенге',
+        ]:
+            self.assertIsInstance(rows[label]['2023 г.'], (int, float), label)
+
     def test_model_compares_previous_period_of_same_frequency(self):
         columns = ['Metric', '2023', '2024', 'Q1 2024', 'Q2 2024', 'January 2024', 'February 2024']
         pnl = pd.DataFrame([
@@ -72,6 +136,31 @@ class FinanceCoreTests(unittest.TestCase):
         self.assertIsNone(model['2024-01']['ocf'])
         self.assertIsNotNone(model['2024-02']['ocf'])
         self.assertIsNotNone(model['2024']['ocf'])
+
+    def test_database_save_uses_filled_reconciliation_sheet(self):
+        captured_tables = {}
+
+        def capture_table(frame, name, con, if_exists, index):
+            captured_tables[name] = frame.copy()
+
+        connection_context = MagicMock()
+        connection_context.__enter__.return_value = object()
+        engine = MagicMock()
+        engine.begin.return_value = connection_context
+        sheets = {
+            'pnl': pd.DataFrame([{'Metric': 'Revenue', '2024': 10}]),
+            'balance': pd.DataFrame([{'Metric': 'Cash', '2024': 5}]),
+            'cashflow': pd.DataFrame([{'Metric': 'OCF', '2024': 2}]),
+            'kpi': pd.DataFrame([{'Metric': 'Net income', '2024': 7}]),
+        }
+
+        with patch('api_common.get_engine', return_value=engine), patch.object(
+            pd.DataFrame, 'to_sql', autospec=True, side_effect=capture_table
+        ):
+            save_report_to_database(sheets, {'summary': [{'Показатель': 'Fallback'}]}, 'replace')
+
+        self.assertEqual(captured_tables['kpi_bridge'].iloc[0]['Metric'], 'Net income')
+        self.assertEqual(captured_tables['kpi_bridge'].iloc[0]['2024'], 7)
 
 
 if __name__ == '__main__':

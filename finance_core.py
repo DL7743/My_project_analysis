@@ -234,6 +234,10 @@ def _unique_headers(row: tuple, preceding_rows: list[tuple]) -> list[str]:
 
 
 def _classify_sheet(sheet_name: str, frame: pd.DataFrame) -> str:
+    normalized_name = sheet_name.casefold()
+    if 'сверка' in normalized_name and ('опиу' in normalized_name or 'оддс' in normalized_name):
+        return 'kpi'
+
     sample = ' '.join(frame.iloc[:, 0].dropna().astype(str).head(40).tolist()) if frame.shape[1] else ''
     search_text = f'{sheet_name} {sample}'.casefold()
     for category, aliases in CATEGORY_ALIASES.items():
@@ -270,7 +274,13 @@ def read_excel_sheets(file_bytes: bytes, file_name: str = '') -> dict[str, pd.Da
         header_index = _find_header_index(rows)
         headers = _unique_headers(rows[header_index], rows[:header_index])
         frame = pd.DataFrame(rows[header_index + 1:], columns=headers)
-        frame = frame.dropna(how='all', axis=0).dropna(how='all', axis=1)
+        frame = frame.dropna(how='all', axis=0)
+        populated_columns = frame.notna().any(axis=0)
+        period_columns = pd.Series(
+            [_period_for_value(column, headers) is not None for column in frame.columns],
+            index=frame.columns,
+        )
+        frame = frame.loc[:, populated_columns | period_columns]
         if frame.empty or frame.shape[1] == 0:
             continue
 
@@ -372,6 +382,7 @@ def compute_financial_model(
             'ebitda': ebitda, 'da': depreciation, 'ebit': ebit, 'fin_inc': financial_income,
             'fin_exp': financial_expenses, 'ebt': pretax_income, 'tax': tax, 'net_inc': net_income,
             'ocf': None, 'icf': None, 'fcf': None, 'net_cf': None, 'fcff': None, 'd_nwc': None,
+            'd_deferred_tax': None,
             'cash_end': None, 'cur_assets': None, 'lt_assets': None, 'tot_assets': None,
             'equity': None, 'lt_liab': None, 'st_liab': None, 'tot_passives': None,
         }
@@ -544,6 +555,7 @@ def compute_financial_model(
         metrics.update({
             'ocf': operating_cash_flow, 'icf': investing_cash_flow, 'fcf': financing_cash_flow,
             'net_cf': net_cash_flow, 'fcff': free_cash_flow_firm, 'd_nwc': change_working_capital,
+            'd_deferred_tax': change_deferred_tax,
             'cash_end': cash_end, 'cur_assets': current_assets, 'lt_assets': long_term_assets,
             'tot_assets': total_assets, 'equity': equity, 'lt_liab': long_term_liabilities,
             'st_liab': short_term_liabilities, 'tot_passives': total_passives,
@@ -555,6 +567,47 @@ def compute_financial_model(
         }
 
     return model
+
+
+def populate_kpi_reconciliation(
+    frame: pd.DataFrame,
+    model: dict[str, dict[str, float]],
+    balance_frame: pd.DataFrame,
+) -> None:
+    if frame.empty:
+        return
+
+    for period, metrics in model.items():
+        net_income = metrics['net_inc']
+        revenue = metrics['rev']
+        ebitda = metrics['ebitda']
+        ocf = metrics['ocf']
+        equity = metrics['equity']
+        current_assets = metrics['cur_assets']
+        short_term_liabilities = metrics['st_liab']
+        cash_end = metrics['cash_end']
+
+        long_term_debt = get_val(balance_frame, period, ['долгосрочные банковские займы'])
+        short_term_debt = get_val(balance_frame, period, ['краткосрочные займы'])
+        net_debt = long_term_debt + short_term_debt - (cash_end or 0)
+        values = [
+            (['чистая прибыль по опиу'], net_income),
+            (['неденежная амортизация'], metrics['da'] + (metrics['d_deferred_tax'] or 0)),
+            (['отток денег в оборотный капитал'], metrics['d_nwc']),
+            (['операционный денежный поток'], ocf),
+            (['разница между ocf и чистой прибылью'], ocf - net_income if ocf is not None else None),
+            (['индекс качества прибыли'], ocf / net_income if ocf is not None and net_income else None),
+            (['валовая рентабельность'], metrics['gross'] / revenue * 100 if revenue else None),
+            (['рентабельность по ebitda'], ebitda / revenue * 100 if revenue else None),
+            (['чистая рентабельность'], net_income / revenue * 100 if revenue else None),
+            (['рентабельность собственного капитала'], net_income / equity * 100 if equity else None),
+            (['коэффициент текущей ликвидности'], current_assets / short_term_liabilities if short_term_liabilities else None),
+            (['чистый долг'], net_debt),
+            (['долговая нагрузка'], net_debt / ebitda if ebitda else None),
+        ]
+        for keywords, value in values:
+            if value is not None:
+                set_cell_val(frame, period, keywords, value)
 
 
 def frame_records(frame: pd.DataFrame) -> list[dict]:
@@ -571,6 +624,8 @@ def build_report(sheets: dict[str, pd.DataFrame]) -> dict:
         tables.get('balance', pd.DataFrame()),
         tables.get('cashflow', pd.DataFrame()),
     )
+    if 'kpi' in tables:
+        populate_kpi_reconciliation(tables['kpi'], model, tables.get('balance', pd.DataFrame()))
     available_periods = sorted(
         {period for frame in tables.values() for period in get_periods(frame)},
         key=_period_sort_key,

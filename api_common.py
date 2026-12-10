@@ -46,11 +46,14 @@ def save_report_to_database(sheets: dict[str, pd.DataFrame], report: dict, mode:
     if mode not in {'replace', 'append'}:
         raise ValueError('Save mode must be replace or append.')
     engine = get_engine()
+    kpi_frame = sheets.get('kpi')
+    if kpi_frame is None or kpi_frame.empty:
+        kpi_frame = pd.DataFrame(report['summary'])
     save_tables = {
         'pnl': sheets['pnl'],
         'balance': sheets['balance'],
         'cashflow': sheets['cashflow'],
-        'kpi_bridge': pd.DataFrame(report['summary']),
+        'kpi_bridge': kpi_frame,
     }
     try:
         with engine.begin() as connection:
