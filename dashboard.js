@@ -140,6 +140,7 @@ function displayReport(report, sourceName) {
   configureReport(report);
   elements.emptyState.hidden = true;
   elements.dashboard.hidden = false;
+  document.querySelector('#print-trigger').hidden = false;
   document.querySelector('#report-source').textContent = sourceName;
   document.querySelector('#footer-file').textContent = currentFile ? 'Файл хранится только до закрытия страницы' : 'Отчёт загружен из Neon';
   renderView();
@@ -207,6 +208,73 @@ function renderTable(config) {
   table.replaceChildren(head, body);
   document.querySelector('#row-count').textContent = `${(data.rows || []).length} СТРОК`;
   document.querySelector('#table-title').textContent = data.title || currentReport.tables[config.table]?.title || config.tableTitle;
+}
+
+function appendPrintTable(container, title, columns, rows) {
+  if (!rows?.length) return;
+  const section = document.createElement('section');
+  section.className = 'print-section';
+  const heading = document.createElement('h2');
+  heading.textContent = title;
+  const table = document.createElement('table');
+  table.className = 'print-table';
+  const head = document.createElement('thead');
+  const headerRow = document.createElement('tr');
+  for (const column of columns) {
+    const cell = document.createElement('th');
+    cell.textContent = column;
+    headerRow.append(cell);
+  }
+  head.append(headerRow);
+  const body = document.createElement('tbody');
+  for (const row of rows) {
+    const tableRow = document.createElement('tr');
+    for (const column of columns) {
+      const cell = document.createElement('td');
+      const value = row[column];
+      cell.textContent = typeof value === 'number' ? numberFormat.format(value) : (value ?? '');
+      tableRow.append(cell);
+    }
+    body.append(tableRow);
+  }
+  table.append(head, body);
+  section.append(heading, table);
+  container.append(section);
+}
+
+function preparePrintReport() {
+  const container = document.querySelector('#print-report');
+  container.replaceChildren();
+  const heading = document.createElement('h1');
+  heading.textContent = 'Финансовый отчёт';
+  const metadata = document.createElement('p');
+  metadata.className = 'print-meta';
+  metadata.textContent = [
+    document.querySelector('#report-source').textContent,
+    (currentReport.periods || []).map((period) => period.label).join(' · '),
+  ].filter(Boolean).join(' | ');
+  container.append(heading, metadata);
+
+  if (currentReport.summary?.length) {
+    const summaryColumns = ['Показатель', ...(currentReport.periods || []).map((period) => period.label)];
+    appendPrintTable(container, 'Сводные показатели', summaryColumns, currentReport.summary);
+  }
+
+  for (const [tableName, table] of Object.entries(currentReport.tables || {})) {
+    appendPrintTable(container, table.title || tableName, table.columns || [], table.rows || []);
+  }
+
+  const aiAnswer = document.querySelector('#ai-answer');
+  if (!aiAnswer.hidden && aiAnswer.textContent.trim()) {
+    const section = document.createElement('section');
+    section.className = 'print-section';
+    const title = document.createElement('h2');
+    title.textContent = 'Анализ Gemini';
+    const answer = document.createElement('p');
+    answer.textContent = aiAnswer.textContent;
+    section.append(title, answer);
+    container.append(section);
+  }
 }
 
 function chartValues(key) {
@@ -363,5 +431,10 @@ document.querySelector('#question-input').addEventListener('keydown', (event) =>
   if (event.key === 'Enter') document.querySelector('#ask-button').click();
 });
 document.querySelector('#save-button').addEventListener('click', saveToDatabase);
+document.querySelector('#print-trigger').addEventListener('click', () => {
+  if (!currentReport) return;
+  preparePrintReport();
+  window.print();
+});
 
 loadFromDatabase();
