@@ -1,3 +1,4 @@
+import logging
 import os
 
 from fastapi import APIRouter, HTTPException
@@ -5,6 +6,7 @@ from pydantic import BaseModel, Field
 
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 class AnalysisRequest(BaseModel):
@@ -47,11 +49,27 @@ def analyze_with_ai(request: AnalysisRequest):
 
         client = genai.Client(api_key=api_key)
         response = client.models.generate_content(
-            model=os.getenv('GEMINI_MODEL', 'gemini-2.5-flash'),
+            model=os.getenv('GEMINI_MODEL', 'gemini-3.5-flash-lite'),
             contents=prompt,
         )
         if not response or not response.text:
             raise RuntimeError('Пустой ответ модели.')
         return {'answer': response.text}
     except Exception as error:
-        raise HTTPException(status_code=502, detail='Gemini не смог обработать запрос. Проверьте ключ и доступность модели.') from error
+        error_code = getattr(error, 'code', None)
+        error_status = getattr(error, 'status', None)
+        logger.error(
+            'Gemini request failed: type=%s code=%s status=%s',
+            type(error).__name__,
+            error_code,
+            error_status,
+        )
+        if error_code in (401, 403) or error_status in ('UNAUTHENTICATED', 'PERMISSION_DENIED'):
+            detail = 'Gemini отклонил API-ключ или у него нет доступа. Проверьте GEMINI_API_KEY.'
+        elif error_code == 404 or error_status == 'NOT_FOUND':
+            detail = 'Модель Gemini не найдена. Проверьте GEMINI_MODEL; рекомендуем gemini-3.5-flash-lite.'
+        elif error_code == 429 or error_status == 'RESOURCE_EXHAUSTED':
+            detail = 'Превышен лимит Gemini API. Проверьте квоту и биллинг проекта Google AI.'
+        else:
+            detail = f'Gemini не ответил ({type(error).__name__}). Проверьте ключ, модель и Runtime Logs.'
+        raise HTTPException(status_code=502, detail=detail) from error

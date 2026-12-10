@@ -1,6 +1,7 @@
 import io
 import json
 import re
+from datetime import date
 
 import openpyxl
 import pandas as pd
@@ -14,6 +15,8 @@ QUARTER_PATTERN = re.compile(
 )
 YEAR_MONTH_PATTERN = re.compile(r'(?<!\d)((?:18|19|20|21)\d{2})[-/.](0?[1-9]|1[0-2])(?:[-/.]\d{1,2})?(?!\d)')
 MONTH_YEAR_PATTERN = re.compile(r'(?<!\d)(0?[1-9]|1[0-2])[-/.]((?:18|19|20|21)\d{2})(?!\d)')
+YEAR_MONTH_DAY_PATTERN = re.compile(r'(?<!\d)((?:18|19|20|21)\d{2})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)')
+DAY_MONTH_YEAR_PATTERN = re.compile(r'(?<!\d)(\d{1,2})[./-](\d{1,2})[./-]((?:18|19|20|21)\d{2})(?!\d)')
 MONTH_NAMES = {
     1: ('jan', 'january', 'янв', 'январь', 'января'),
     2: ('feb', 'february', 'фев', 'февраль', 'февраля'),
@@ -71,8 +74,25 @@ LABEL_GROUPS = (
 )
 
 
-def _period_for_value(value) -> str | None:
+def _period_for_value(value, peer_columns=None) -> str | None:
     text = str(value).strip().casefold()
+    date_parts = _parse_full_date(text)
+    if date_parts:
+        year, month, day = date_parts
+        if month == 12 and day >= 28:
+            peer_quarter_months = {
+                peer_date[1]
+                for peer_column in (peer_columns if peer_columns is not None else ())
+                if (peer_date := _parse_full_date(str(peer_column)))
+                and peer_date[0] == year
+                and peer_date[1] in (3, 6, 9)
+                and peer_date[2] >= 28
+            }
+            return f'{year}-Q4' if peer_quarter_months else str(year)
+        if month in (3, 6, 9) and day >= 28:
+            return f'{year}-Q{month // 3}'
+        return f'{year}-{month:02d}'
+
     quarter_match = QUARTER_PATTERN.search(text)
     if quarter_match:
         year = quarter_match.group('year') or quarter_match.group('year_after')
@@ -97,6 +117,28 @@ def _period_for_value(value) -> str | None:
             if re.search(rf'(?<![a-zа-я]){re.escape(alias)}(?![a-zа-я])', normalized_text):
                 return f'{year}-{month:02d}'
     return year
+
+
+def _parse_full_date(value: str) -> tuple[int, int, int] | None:
+    iso_match = YEAR_MONTH_DAY_PATTERN.search(value)
+    if iso_match:
+        year, month, day = map(int, iso_match.groups())
+    else:
+        date_match = DAY_MONTH_YEAR_PATTERN.search(value)
+        if not date_match:
+            return None
+        first, second, year = map(int, date_match.groups())
+        if first > 12:
+            day, month = first, second
+        elif second > 12:
+            month, day = first, second
+        else:
+            day, month = first, second
+    try:
+        date(year, month, day)
+    except ValueError:
+        return None
+    return year, month, day
 
 
 def _period_sort_key(period: str) -> tuple[int, int, int]:
@@ -131,13 +173,13 @@ def get_periods(frame: pd.DataFrame) -> list[str]:
     periods = {
         period
         for column in frame.columns
-        if (period := _period_for_value(column)) is not None
+        if (period := _period_for_value(column, frame.columns)) is not None
     }
     return sorted(periods, key=_period_sort_key)
 
 
-def get_periods_for_column(column) -> set[str]:
-    period = _period_for_value(column)
+def get_periods_for_column(column, peer_columns=None) -> set[str]:
+    period = _period_for_value(column, peer_columns)
     return {period} if period else set()
 
 
@@ -145,8 +187,8 @@ def get_years(frame: pd.DataFrame) -> list[str]:
     return get_periods(frame)
 
 
-def get_years_for_column(column) -> set[str]:
-    return get_periods_for_column(column)
+def get_years_for_column(column, peer_columns=None) -> set[str]:
+    return get_periods_for_column(column, peer_columns)
 
 
 def _expanded_keywords(keywords: list[str]) -> list[str]:
@@ -254,7 +296,7 @@ def get_val(frame: pd.DataFrame, year: str, keywords: list[str]) -> float:
     if frame.empty:
         return 0.0
     name_column = frame.columns[0]
-    value_columns = [column for column in frame.columns if year in get_years_for_column(column)]
+    value_columns = [column for column in frame.columns if year in get_years_for_column(column, frame.columns)]
     if not value_columns:
         return 0.0
     names = frame[name_column].astype(str).str.lower().str.strip()
@@ -269,7 +311,7 @@ def set_cell_val(frame: pd.DataFrame, year: str, keywords: list[str], value: flo
     if frame.empty:
         return
     name_column = frame.columns[0]
-    value_columns = [column for column in frame.columns if year in get_years_for_column(column)]
+    value_columns = [column for column in frame.columns if year in get_years_for_column(column, frame.columns)]
     if not value_columns:
         return
     value_column = value_columns[0]

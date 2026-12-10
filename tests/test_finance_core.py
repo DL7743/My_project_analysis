@@ -8,6 +8,18 @@ from finance_core import build_report, compute_financial_model, get_periods, rea
 
 
 class FinanceCoreTests(unittest.TestCase):
+    def test_full_date_headers_align_annual_and_quarterly_periods(self):
+        annual = pd.DataFrame(columns=['Account', '31.12.2022 (base)', '31.12.2023', '31.12.2024'])
+        quarterly = pd.DataFrame(columns=[
+            'Account', '31.03.2024', '30.06.2024', '30.09.2024', '31.12.2024'
+        ])
+
+        self.assertEqual(get_periods(annual), ['2022', '2023', '2024'])
+        self.assertEqual(
+            get_periods(quarterly),
+            ['2024-Q1', '2024-Q2', '2024-Q3', '2024-Q4'],
+        )
+
     def test_reader_keeps_generic_sheets_and_detects_period_headers(self):
         workbook = Workbook()
         statement = workbook.active

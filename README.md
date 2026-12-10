@@ -14,7 +14,7 @@ The Vercel app uses the single FastAPI entrypoint `server:app`, configured in `p
 | `DATABASE_URL` | For Neon load/save | Neon PostgreSQL connection string |
 | `ADMIN_PASSWORD` | For database writes | Password required by the save endpoint |
 | `GEMINI_API_KEY` | For AI analysis | Google Gemini API key |
-| `GEMINI_MODEL` | No | Model name; defaults to `gemini-2.5-flash` |
+| `GEMINI_MODEL` | No | Model name; defaults to `gemini-3.5-flash-lite` |
 
 Do not commit real credentials. `.env`, `.neon`, virtual environments, and Excel workbooks are excluded from the Vercel deployment. Upload an `.xlsx`, `.xlsm`, or `.xls` workbook in the dashboard; the request limit is 4 MB.
 
