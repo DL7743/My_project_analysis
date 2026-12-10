@@ -7,7 +7,7 @@ The Vercel app uses the single FastAPI entrypoint `server:app`, configured in `p
 1. Import this repository into Vercel and use the repository root as the project root.
 2. Set the Python version to 3.12 if Vercel does not read `.python-version` automatically.
 3. Add the environment variables below in Vercel Project Settings. Add them to every environment where the app should run.
-4. Deploy. Vercel loads `server:app` and installs dependencies from `requirements.txt`.
+4. Deploy. Vercel loads `server:app` and installs dependencies declared in `pyproject.toml`. `requirements.txt` mirrors the same dependencies for local pip installs.
 
 | Variable | Required | Purpose |
 | --- | --- | --- |
