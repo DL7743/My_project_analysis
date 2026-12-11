@@ -290,12 +290,27 @@ async function downloadPdf() {
   const sourceName = currentFile?.name.replace(/\.[^.]+$/, '') || 'financial-report';
   const filename = `${sourceName}-report.pdf`.replace(/[^\p{L}\p{N}_.-]+/gu, '-');
   preparePrintReport();
-  container.classList.add('is-exporting');
-  const exportHeight = Math.ceil(container.scrollHeight);
+  const exportContainer = container.cloneNode(true);
   button.disabled = true;
   button.textContent = 'Готовлю PDF…';
 
   try {
+    exportContainer.className = 'print-report is-exporting';
+    exportContainer.removeAttribute('hidden');
+    Object.assign(exportContainer.style, {
+      position: 'absolute',
+      zIndex: '10000',
+      top: '0',
+      left: '0',
+      right: 'auto',
+      width: '1120px',
+      height: 'auto',
+      margin: '0',
+      overflow: 'visible',
+    });
+    document.body.append(exportContainer);
+    const exportHeight = Math.ceil(exportContainer.scrollHeight);
+
     await window.html2pdf().set({
       margin: 8,
       filename,
@@ -308,15 +323,19 @@ async function downloadPdf() {
         height: exportHeight,
         windowWidth: 1120,
         windowHeight: exportHeight,
+        x: 0,
+        y: 0,
+        scrollX: 0,
+        scrollY: 0,
       },
       jsPDF: { unit: 'mm', format: 'a4', orientation: 'landscape' },
       pagebreak: { mode: ['css', 'legacy'] },
-    }).from(container).save();
+    }).from(exportContainer).save();
     showNotice(`PDF сохранён: ${filename}`);
   } catch (error) {
     showNotice('Не удалось создать PDF. Попробуйте ещё раз или воспользуйтесь печатью браузера.', true);
   } finally {
-    container.classList.remove('is-exporting');
+    exportContainer.remove();
     button.disabled = false;
     button.textContent = originalLabel;
   }
