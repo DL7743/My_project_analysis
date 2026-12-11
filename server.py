@@ -7,6 +7,7 @@ from api.ai import router as ai_router
 from api.analyze import router as analyze_router
 from api.report import router as report_router
 from api.save import router as save_router
+from api.pdf import router as pdf_router
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -16,6 +17,7 @@ app.include_router(analyze_router)
 app.include_router(report_router)
 app.include_router(ai_router)
 app.include_router(save_router)
+app.include_router(pdf_router)
 
 
 @app.get('/', include_in_schema=False)

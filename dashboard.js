@@ -312,16 +312,14 @@ function preparePrintReport() {
   const container = document.querySelector('#print-report');
   container.replaceChildren();
   const heading = document.createElement('h1');
-  heading.textContent = 'Финансовый отчёт';
   const companyName = findCompanyName(currentReport);
+  heading.textContent = companyName
+    ? `Финансовый отчёт — ${companyName}`
+    : 'Финансовый отчёт';
   if (companyName) {
-    const company = document.createElement('p');
-    company.className = 'print-company';
-    company.textContent = companyName;
-    container.append(heading, company);
-  } else {
-    container.append(heading);
+    heading.dataset.companyName = companyName;
   }
+  container.append(heading);
   const metadata = document.createElement('p');
   metadata.className = 'print-meta';
   metadata.textContent = [
@@ -348,62 +346,42 @@ function preparePrintReport() {
 
 async function downloadPdf() {
   if (!currentReport) return;
-  if (!window.html2pdf) {
-    showNotice('Не удалось загрузить PDF-модуль. Проверьте подключение к интернету и попробуйте снова.', true);
-    return;
-  }
-
   const button = document.querySelector('#print-trigger');
   const originalLabel = button.textContent;
-  const container = document.querySelector('#print-report');
   const sourceName = currentFile?.name.replace(/\.[^.]+$/, '') || 'financial-report';
   const filename = `${sourceName}-report.pdf`.replace(/[^\p{L}\p{N}_.-]+/gu, '-');
-  preparePrintReport();
-  const exportContainer = container.cloneNode(true);
   button.disabled = true;
   button.textContent = 'Готовлю PDF…';
 
   try {
-    exportContainer.className = 'print-report is-exporting';
-    exportContainer.removeAttribute('hidden');
-    Object.assign(exportContainer.style, {
-      position: 'absolute',
-      zIndex: '10000',
-      top: '0',
-      left: '0',
-      right: 'auto',
-      width: '1120px',
-      height: 'auto',
-      margin: '0',
-      overflow: 'visible',
+    const aiAnswer = document.querySelector('#ai-answer');
+    const response = await fetch('/api/pdf/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        report: currentReport,
+        ai_answer: aiAnswer.hidden ? '' : aiAnswer.textContent,
+        source_name: sourceName,
+      }),
     });
-    document.body.append(exportContainer);
-
-    await window.html2pdf().set({
-      margin: 8,
-      filename,
-      image: { type: 'jpeg', quality: 0.96 },
-      html2canvas: {
-        scale: 2,
-        useCORS: true,
-        backgroundColor: '#ffffff',
-        x: 0,
-        y: 0,
-        scrollX: 0,
-        scrollY: 0,
-      },
-      jsPDF: { unit: 'mm', format: 'a4', orientation: 'landscape' },
-      pagebreak: {
-        mode: ['avoid-all', 'css', 'legacy'],
-        avoid: ['tr', 'h2', '.print-answer-block'],
-        avoidAll: true,
-      },
-    }).from(exportContainer).save();
+    if (!response.ok) {
+      const body = await response.json();
+      throw new Error(body.detail || 'Не удалось создать PDF.');
+    }
+    const blob = await response.blob();
+    if (!blob.size) throw new Error('PDF-файл пуст.');
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     showNotice(`PDF сохранён: ${filename}`);
   } catch (error) {
     showNotice('Не удалось создать PDF. Попробуйте ещё раз или воспользуйтесь печатью браузера.', true);
   } finally {
-    exportContainer.remove();
     button.disabled = false;
     button.textContent = originalLabel;
   }
