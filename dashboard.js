@@ -65,6 +65,24 @@ function setConnection(online, label) {
   elements.connectionLabel.textContent = label;
 }
 
+function findCompanyName(report) {
+  if (report.company_name) return report.company_name;
+
+  const legalEntityPattern = /(?:ТОО|ООО|АО|ИП)\s*[«"“][^»"”]+[»"”]/i;
+  for (const table of Object.values(report.tables || {})) {
+    const titleMatch = (table.title || '').match(legalEntityPattern);
+    if (titleMatch) return titleMatch[0];
+    for (const row of table.rows || []) {
+      for (const value of Object.values(row)) {
+        if (typeof value !== 'string') continue;
+        const rowMatch = value.match(legalEntityPattern);
+        if (rowMatch) return rowMatch[0];
+      }
+    }
+  }
+  return '';
+}
+
 function configureReport(report) {
   const periods = report.periods || [];
   const frequencies = [...new Set(periods.map((period) => period.kind))];
@@ -141,6 +159,9 @@ function displayReport(report, sourceName) {
   elements.emptyState.hidden = true;
   elements.dashboard.hidden = false;
   document.querySelector('#print-trigger').hidden = false;
+  const company = document.querySelector('#report-company');
+  company.textContent = findCompanyName(report);
+  company.hidden = !company.textContent;
   document.querySelector('#report-source').textContent = sourceName;
   document.querySelector('#footer-file').textContent = currentFile ? 'Файл хранится только до закрытия страницы' : 'Отчёт загружен из Neon';
   renderView();
@@ -292,29 +313,7 @@ function preparePrintReport() {
   container.replaceChildren();
   const heading = document.createElement('h1');
   heading.textContent = 'Финансовый отчёт';
-  let companyName = currentReport.company_name;
-  if (!companyName) {
-    for (const table of Object.values(currentReport.tables || {})) {
-      const title = table.title || '';
-      const match = title.match(/(?:ТОО|ООО|АО|ИП)\s*[«"“][^»"”]+[»"”]/i);
-      if (match) {
-        companyName = match[0];
-        break;
-      }
-      for (const row of table.rows || []) {
-        for (const value of Object.values(row)) {
-          if (typeof value !== 'string') continue;
-          const rowMatch = value.match(/(?:ТОО|ООО|АО|ИП)\s*[«"“][^»"”]+[»"”]/i);
-          if (rowMatch) {
-            companyName = rowMatch[0];
-            break;
-          }
-        }
-        if (companyName) break;
-      }
-      if (companyName) break;
-    }
-  }
+  const companyName = findCompanyName(currentReport);
   if (companyName) {
     const company = document.createElement('p');
     company.className = 'print-company';
@@ -327,6 +326,7 @@ function preparePrintReport() {
   metadata.className = 'print-meta';
   metadata.textContent = [
     document.querySelector('#report-source').textContent,
+    companyName,
     (currentReport.periods || []).map((period) => period.label).join(' · '),
   ].filter(Boolean).join(' | ');
   container.append(metadata);

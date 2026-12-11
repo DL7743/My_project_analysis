@@ -1,7 +1,7 @@
 import os
 
 import pandas as pd
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, inspect, text
 
 from finance_core import build_report, read_excel_sheets
 
@@ -32,14 +32,22 @@ def report_from_excel(file_bytes: bytes, file_name: str = '') -> tuple[dict, dic
 def load_report_from_database() -> dict:
     engine = get_engine()
     sheets = {}
+    company_name = None
     try:
         with engine.connect() as connection:
             for sheet_name, table_name in TABLE_NAMES.items():
                 query = text(f'SELECT * FROM "{table_name}"')
                 sheets[sheet_name] = pd.read_sql_query(query, connection)
+            if inspect(connection).has_table('report_metadata'):
+                company_name = connection.execute(
+                    text('SELECT company_name FROM report_metadata WHERE id = 1')
+                ).scalar_one_or_none()
     finally:
         engine.dispose()
-    return build_report(sheets)
+    report = build_report(sheets)
+    if company_name:
+        report['company_name'] = company_name
+    return report
 
 
 def save_report_to_database(sheets: dict[str, pd.DataFrame], report: dict, mode: str) -> None:
@@ -59,5 +67,16 @@ def save_report_to_database(sheets: dict[str, pd.DataFrame], report: dict, mode:
         with engine.begin() as connection:
             for table_name, frame in save_tables.items():
                 frame.to_sql(table_name, connection, if_exists=mode, index=False)
+            connection.execute(text(
+                'CREATE TABLE IF NOT EXISTS report_metadata ('
+                'id SMALLINT PRIMARY KEY CHECK (id = 1), company_name TEXT)'
+            ))
+            connection.execute(
+                text(
+                    'INSERT INTO report_metadata (id, company_name) VALUES (1, :company_name) '
+                    'ON CONFLICT (id) DO UPDATE SET company_name = EXCLUDED.company_name'
+                ),
+                {'company_name': report.get('company_name')},
+            )
     finally:
         engine.dispose()

@@ -170,8 +170,9 @@ class FinanceCoreTests(unittest.TestCase):
         def capture_table(frame, name, con, if_exists, index):
             captured_tables[name] = frame.copy()
 
+        connection = MagicMock()
         connection_context = MagicMock()
-        connection_context.__enter__.return_value = object()
+        connection_context.__enter__.return_value = connection
         engine = MagicMock()
         engine.begin.return_value = connection_context
         sheets = {
@@ -184,10 +185,20 @@ class FinanceCoreTests(unittest.TestCase):
         with patch('api_common.get_engine', return_value=engine), patch.object(
             pd.DataFrame, 'to_sql', autospec=True, side_effect=capture_table
         ):
-            save_report_to_database(sheets, {'summary': [{'Показатель': 'Fallback'}]}, 'replace')
+            save_report_to_database(
+                sheets,
+                {
+                    'summary': [{'Показатель': 'Fallback'}],
+                    'company_name': 'ТОО «Алатау ПромСнаб»',
+                },
+                'replace',
+            )
 
         self.assertEqual(captured_tables['kpi_bridge'].iloc[0]['Metric'], 'Net income')
         self.assertEqual(captured_tables['kpi_bridge'].iloc[0]['2024'], 7)
+        metadata_call = connection.execute.call_args_list[-1]
+        self.assertIn('INSERT INTO report_metadata', str(metadata_call.args[0]))
+        self.assertEqual(metadata_call.args[1]['company_name'], 'ТОО «Алатау ПромСнаб»')
 
 
 if __name__ == '__main__':
