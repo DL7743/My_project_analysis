@@ -243,6 +243,7 @@ function appendPrintTable(container, title, columns, rows) {
 }
 
 function appendPrintAnswer(container, text) {
+  const maxBlockLength = 160;
   const section = document.createElement('section');
   section.className = 'print-section';
   const title = document.createElement('h2');
@@ -269,17 +270,17 @@ function appendPrintAnswer(container, text) {
 
   for (const sentence of sentences) {
     let remaining = sentence;
-    while (remaining.length > 600) {
-      let splitAt = remaining.lastIndexOf(' ', 600);
-      if (splitAt < 1) splitAt = 600;
+    while (remaining.length > maxBlockLength) {
+      let splitAt = remaining.lastIndexOf(' ', maxBlockLength);
+      if (splitAt < 1) splitAt = maxBlockLength;
       const part = remaining.slice(0, splitAt).trim();
-      if (block && `${block} ${part}`.length > 600) appendBlock();
+      if (block && `${block} ${part}`.length > maxBlockLength) appendBlock();
       block = block ? `${block} ${part}` : part;
       appendBlock();
       remaining = remaining.slice(splitAt).trim();
     }
 
-    if (block && `${block} ${remaining}`.length > 600) appendBlock();
+    if (block && `${block} ${remaining}`.length > maxBlockLength) appendBlock();
     block = block ? `${block} ${remaining}` : remaining;
   }
   appendBlock();
@@ -374,7 +375,10 @@ async function downloadPdf() {
         scrollY: 0,
       },
       jsPDF: { unit: 'mm', format: 'a4', orientation: 'landscape' },
-      pagebreak: { mode: ['css', 'legacy'], avoid: ['tr', 'h2', '.print-answer-block'] },
+      pagebreak: {
+        mode: ['css', 'legacy'],
+        avoid: ['tr', 'h2', '.print-answer-block'],
+      },
     }).from(exportContainer).save();
     showNotice(`PDF сохранён: ${filename}`);
   } catch (error) {
