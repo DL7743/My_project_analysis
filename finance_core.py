@@ -233,6 +233,59 @@ def _unique_headers(row: tuple, preceding_rows: list[tuple]) -> list[str]:
     return headers
 
 
+def _extract_company_name(sheet_rows: dict[str, list[tuple]]) -> str | None:
+    labels = (
+        'наименование организации',
+        'наименование компании',
+        'название организации',
+        'название компании',
+        'company name',
+        'organization name',
+        'organisation name',
+        'legal entity',
+        'организация',
+        'компания',
+        'company',
+        'organization',
+        'organisation',
+    )
+    normalized_labels = {
+        re.sub(r'[^a-zа-я0-9]+', ' ', label.casefold()).strip(): label
+        for label in labels
+    }
+
+    for rows in sheet_rows.values():
+        header_index = _find_header_index(rows)
+        for row in rows[:header_index]:
+            for index, cell in enumerate(row):
+                if cell is None:
+                    continue
+                text = str(cell).strip()
+                normalized = re.sub(r'[^a-zа-я0-9]+', ' ', text.casefold()).strip()
+                for label in normalized_labels:
+                    if normalized == label:
+                        value = next(
+                            (
+                                str(candidate).strip()
+                                for candidate in row[index + 1:]
+                                if candidate is not None and str(candidate).strip()
+                            ),
+                            '',
+                        )
+                        if value:
+                            return value
+
+                    prefix = re.match(
+                        rf'^\s*{re.escape(label)}\s*[:\-–]\s*(.+?)\s*$',
+                        text,
+                        re.IGNORECASE,
+                    )
+                    if prefix:
+                        return prefix.group(1).strip()
+
+    return None
+
+
 def _classify_sheet(sheet_name: str, frame: pd.DataFrame) -> str:
     normalized_name = sheet_name.casefold()
     if 'сверка' in normalized_name and ('опиу' in normalized_name or 'оддс' in normalized_name):
@@ -266,6 +319,7 @@ def read_excel_sheets(file_bytes: bytes, file_name: str = '') -> dict[str, pd.Da
         }
         workbook.close()
 
+    company_name = _extract_company_name(sheet_rows)
     sheets = {}
     for sheet_name, rows in sheet_rows.items():
         if not rows:
@@ -288,6 +342,8 @@ def read_excel_sheets(file_bytes: bytes, file_name: str = '') -> dict[str, pd.Da
         if table_name in sheets:
             table_name = f'sheet:{sheet_name}'
         frame.attrs['sheet_name'] = sheet_name
+        if company_name:
+            frame.attrs['company_name'] = company_name
         sheets[table_name] = frame
 
     return sheets
@@ -645,6 +701,10 @@ def build_report(sheets: dict[str, pd.DataFrame]) -> dict:
         ]
 
     return {
+        'company_name': next(
+            (frame.attrs['company_name'] for frame in tables.values() if frame.attrs.get('company_name')),
+            None,
+        ),
         'periods': [
             {'key': period, 'label': format_period(period), 'kind': period_kind(period)}
             for period in period_keys

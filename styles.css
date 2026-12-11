@@ -116,12 +116,13 @@ tr:hover td { background: #f8faf7; }
   color: #111;
 }
 .print-report.is-exporting h1 { margin: 0 0 12px; font-size: 24px; }
+.print-report.is-exporting .print-company { margin: 0 0 8px; font-size: 18px; font-weight: 600; }
 .print-report.is-exporting .print-meta { margin: 0 0 24px; color: #444; font-size: 12px; }
 .print-report.is-exporting .print-section { margin: 0 0 24px; break-inside: auto; }
-.print-report.is-exporting .print-section h2 { margin: 0 0 10px; font-size: 16px; break-after: avoid; }
+.print-report.is-exporting .print-section h2 { margin: 0 0 10px; font-size: 16px; break-after: avoid; page-break-after: avoid; }
 .print-report.is-exporting .print-table { width: 100%; border-collapse: collapse; table-layout: auto; font-size: 10px; }
 .print-report.is-exporting .print-table thead { display: table-header-group; }
-.print-report.is-exporting .print-table tr { break-inside: avoid; }
+.print-report.is-exporting .print-table tr { break-inside: avoid; page-break-inside: avoid; }
 .print-report.is-exporting .print-table th,
 .print-report.is-exporting .print-table td {
   min-width: 0 !important;

@@ -247,13 +247,21 @@ function preparePrintReport() {
   container.replaceChildren();
   const heading = document.createElement('h1');
   heading.textContent = 'Финансовый отчёт';
+  if (currentReport.company_name) {
+    const company = document.createElement('p');
+    company.className = 'print-company';
+    company.textContent = currentReport.company_name;
+    container.append(heading, company);
+  } else {
+    container.append(heading);
+  }
   const metadata = document.createElement('p');
   metadata.className = 'print-meta';
   metadata.textContent = [
     document.querySelector('#report-source').textContent,
     (currentReport.periods || []).map((period) => period.label).join(' · '),
   ].filter(Boolean).join(' | ');
-  container.append(heading, metadata);
+  container.append(metadata);
 
   if (currentReport.summary?.length) {
     const summaryColumns = ['Показатель', ...(currentReport.periods || []).map((period) => period.label)];
@@ -329,7 +337,7 @@ async function downloadPdf() {
         scrollY: 0,
       },
       jsPDF: { unit: 'mm', format: 'a4', orientation: 'landscape' },
-      pagebreak: { mode: ['css', 'legacy'] },
+      pagebreak: { mode: ['css', 'legacy'], avoid: ['tr', 'h2'] },
     }).from(exportContainer).save();
     showNotice(`PDF сохранён: ${filename}`);
   } catch (error) {

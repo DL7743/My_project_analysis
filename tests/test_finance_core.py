@@ -46,6 +46,20 @@ class FinanceCoreTests(unittest.TestCase):
         self.assertEqual(report['summary'][0]['Кв. 1 / 2024'], 200)
         self.assertEqual(report['tables']['sheet:Sales by Region']['title'], 'Sales by Region')
 
+    def test_company_name_from_workbook_metadata_is_in_report(self):
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = 'Income Statement'
+        sheet.append(['Наименование компании', 'ТОО Альфа'])
+        sheet.append(['Metric', '2024'])
+        sheet.append(['Revenue', 1000])
+        stream = io.BytesIO()
+        workbook.save(stream)
+
+        report = build_report(read_excel_sheets(stream.getvalue(), 'report.xlsx'))
+
+        self.assertEqual(report['company_name'], 'ТОО Альфа')
+
     def test_reconciliation_sheet_gets_calculated_values(self):
         workbook = Workbook()
         pnl = workbook.active
