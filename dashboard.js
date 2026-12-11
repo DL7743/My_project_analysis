@@ -242,6 +242,50 @@ function appendPrintTable(container, title, columns, rows) {
   container.append(section);
 }
 
+function appendPrintAnswer(container, text) {
+  const section = document.createElement('section');
+  section.className = 'print-section';
+  const title = document.createElement('h2');
+  title.textContent = 'Анализ Gemini';
+  section.append(title);
+
+  const sentences = text
+    .replace(/\r\n?/g, '\n')
+    .replace(/\s+---\s+(?=#{1,6}\s)/g, '\n\n')
+    .replace(/\s+(?=#{1,6}\s)/g, '\n')
+    .split(/(?<=[.!?])\s+|\n+/u)
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  let block = '';
+  const appendBlock = () => {
+    if (!block) return;
+    const paragraph = document.createElement('p');
+    paragraph.className = 'print-answer-block';
+    paragraph.textContent = block;
+    section.append(paragraph);
+    block = '';
+  };
+
+  for (const sentence of sentences) {
+    let remaining = sentence;
+    while (remaining.length > 600) {
+      let splitAt = remaining.lastIndexOf(' ', 600);
+      if (splitAt < 1) splitAt = 600;
+      const part = remaining.slice(0, splitAt).trim();
+      if (block && `${block} ${part}`.length > 600) appendBlock();
+      block = block ? `${block} ${part}` : part;
+      appendBlock();
+      remaining = remaining.slice(splitAt).trim();
+    }
+
+    if (block && `${block} ${remaining}`.length > 600) appendBlock();
+    block = block ? `${block} ${remaining}` : remaining;
+  }
+  appendBlock();
+  container.append(section);
+}
+
 function preparePrintReport() {
   const container = document.querySelector('#print-report');
   container.replaceChildren();
@@ -274,14 +318,7 @@ function preparePrintReport() {
 
   const aiAnswer = document.querySelector('#ai-answer');
   if (!aiAnswer.hidden && aiAnswer.textContent.trim()) {
-    const section = document.createElement('section');
-    section.className = 'print-section';
-    const title = document.createElement('h2');
-    title.textContent = 'Анализ Gemini';
-    const answer = document.createElement('p');
-    answer.textContent = aiAnswer.textContent;
-    section.append(title, answer);
-    container.append(section);
+    appendPrintAnswer(container, aiAnswer.textContent);
   }
 }
 
@@ -337,7 +374,7 @@ async function downloadPdf() {
         scrollY: 0,
       },
       jsPDF: { unit: 'mm', format: 'a4', orientation: 'landscape' },
-      pagebreak: { mode: ['css', 'legacy'], avoid: ['tr', 'h2'] },
+      pagebreak: { mode: ['css', 'legacy'], avoid: ['tr', 'h2', '.print-answer-block'] },
     }).from(exportContainer).save();
     showNotice(`PDF сохранён: ${filename}`);
   } catch (error) {

@@ -254,6 +254,12 @@ def _extract_company_name(sheet_rows: dict[str, list[tuple]]) -> str | None:
         for label in labels
     }
 
+    legal_entity_pattern = re.compile(
+        r'\b(?P<form>ТОО|ООО|АО|ИП|LLP|LLC|JSC|PJSC|LTD|INC)\s*[«"“]'
+        r'(?P<name>[^»"”]+)[»"”]',
+        re.IGNORECASE,
+    )
+
     for rows in sheet_rows.values():
         header_index = _find_header_index(rows)
         for row in rows[:header_index]:
@@ -282,6 +288,12 @@ def _extract_company_name(sheet_rows: dict[str, list[tuple]]) -> str | None:
                     )
                     if prefix:
                         return prefix.group(1).strip()
+
+                legal_entity = legal_entity_pattern.search(text)
+                if legal_entity:
+                    form = legal_entity.group('form').upper()
+                    name = legal_entity.group('name').strip()
+                    return f'{form} «{name}»'
 
     return None
 

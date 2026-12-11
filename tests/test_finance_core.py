@@ -60,6 +60,19 @@ class FinanceCoreTests(unittest.TestCase):
 
         self.assertEqual(report['company_name'], 'ТОО Альфа')
 
+    def test_company_name_is_extracted_from_financial_statement_title(self):
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.append(['ОТЧЕТ О ПРИБЫЛЯХ И УБЫТКАХ — ТОО «Алатау ПромСнаб»'])
+        sheet.append(['Показатель', '2023', '2024'])
+        sheet.append(['Выручка', 100, 120])
+        stream = io.BytesIO()
+        workbook.save(stream)
+
+        report = build_report(read_excel_sheets(stream.getvalue(), 'report.xlsx'))
+
+        self.assertEqual(report['company_name'], 'ТОО «Алатау ПромСнаб»')
+
     def test_reconciliation_sheet_gets_calculated_values(self):
         workbook = Workbook()
         pnl = workbook.active

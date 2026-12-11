@@ -120,6 +120,7 @@ tr:hover td { background: #f8faf7; }
 .print-report.is-exporting .print-meta { margin: 0 0 24px; color: #444; font-size: 12px; }
 .print-report.is-exporting .print-section { margin: 0 0 24px; break-inside: auto; }
 .print-report.is-exporting .print-section h2 { margin: 0 0 10px; font-size: 16px; break-after: avoid; page-break-after: avoid; }
+.print-report.is-exporting .print-answer-block { margin: 0 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; break-inside: avoid; page-break-inside: avoid; }
 .print-report.is-exporting .print-table { width: 100%; border-collapse: collapse; table-layout: auto; font-size: 10px; }
 .print-report.is-exporting .print-table thead { display: table-header-group; }
 .print-report.is-exporting .print-table tr { break-inside: avoid; page-break-inside: avoid; }
