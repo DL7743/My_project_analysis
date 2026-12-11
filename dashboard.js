@@ -292,10 +292,33 @@ function preparePrintReport() {
   container.replaceChildren();
   const heading = document.createElement('h1');
   heading.textContent = 'Финансовый отчёт';
-  if (currentReport.company_name) {
+  let companyName = currentReport.company_name;
+  if (!companyName) {
+    for (const table of Object.values(currentReport.tables || {})) {
+      const title = table.title || '';
+      const match = title.match(/(?:ТОО|ООО|АО|ИП)\s*[«"“][^»"”]+[»"”]/i);
+      if (match) {
+        companyName = match[0];
+        break;
+      }
+      for (const row of table.rows || []) {
+        for (const value of Object.values(row)) {
+          if (typeof value !== 'string') continue;
+          const rowMatch = value.match(/(?:ТОО|ООО|АО|ИП)\s*[«"“][^»"”]+[»"”]/i);
+          if (rowMatch) {
+            companyName = rowMatch[0];
+            break;
+          }
+        }
+        if (companyName) break;
+      }
+      if (companyName) break;
+    }
+  }
+  if (companyName) {
     const company = document.createElement('p');
     company.className = 'print-company';
-    company.textContent = currentReport.company_name;
+    company.textContent = companyName;
     container.append(heading, company);
   } else {
     container.append(heading);
@@ -355,7 +378,6 @@ async function downloadPdf() {
       overflow: 'visible',
     });
     document.body.append(exportContainer);
-    const exportHeight = Math.ceil(exportContainer.scrollHeight);
 
     await window.html2pdf().set({
       margin: 8,
@@ -365,10 +387,6 @@ async function downloadPdf() {
         scale: 2,
         useCORS: true,
         backgroundColor: '#ffffff',
-        width: 1120,
-        height: exportHeight,
-        windowWidth: 1120,
-        windowHeight: exportHeight,
         x: 0,
         y: 0,
         scrollX: 0,
@@ -376,8 +394,9 @@ async function downloadPdf() {
       },
       jsPDF: { unit: 'mm', format: 'a4', orientation: 'landscape' },
       pagebreak: {
-        mode: ['css', 'legacy'],
+        mode: ['avoid-all', 'css', 'legacy'],
         avoid: ['tr', 'h2', '.print-answer-block'],
+        avoidAll: true,
       },
     }).from(exportContainer).save();
     showNotice(`PDF сохранён: ${filename}`);
