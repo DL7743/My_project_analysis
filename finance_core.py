@@ -303,10 +303,15 @@ def _classify_sheet(sheet_name: str, frame: pd.DataFrame) -> str:
     if 'сверка' in normalized_name and ('опиу' in normalized_name or 'оддс' in normalized_name):
         return 'kpi'
 
-    sample = ' '.join(frame.iloc[:, 0].dropna().astype(str).head(40).tolist()) if frame.shape[1] else ''
-    search_text = f'{sheet_name} {sample}'.casefold()
     for category, aliases in CATEGORY_ALIASES.items():
-        if any(alias.casefold() in search_text for alias in aliases):
+        if any(alias.casefold() in normalized_name for alias in aliases):
+            return category
+
+    sample = ' '.join(frame.iloc[:, 0].dropna().astype(str).head(40).tolist()) if frame.shape[1] else ''
+    for category, aliases in CATEGORY_ALIASES.items():
+        if category != 'kpi' and not get_periods(frame):
+            continue
+        if any(alias.casefold() in sample.casefold() for alias in aliases):
             return category
     return f'sheet:{sheet_name}'
 
@@ -323,13 +328,26 @@ def read_excel_sheets(file_bytes: bytes, file_name: str = '') -> dict[str, pd.Da
             for sheet_name in excel_file.sheet_names
         }
         excel_file.close()
+        formula_cache_missing_by_sheet = {}
     else:
+        formula_workbook = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=False)
         workbook = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True)
         sheet_rows = {
             sheet_name: list(workbook[sheet_name].iter_rows(values_only=True))
             for sheet_name in workbook.sheetnames
         }
+        formula_cache_missing_by_sheet = {}
+        for sheet_name in workbook.sheetnames:
+            formula_sheet = formula_workbook[sheet_name]
+            value_sheet = workbook[sheet_name]
+            missing_cells = []
+            for row_index, (formula_row, value_row) in enumerate(zip(formula_sheet.iter_rows(), value_sheet.iter_rows())):
+                for column_index, (formula_cell, value_cell) in enumerate(zip(formula_row, value_row)):
+                    if formula_cell.data_type == 'f' and value_cell.value is None:
+                        missing_cells.append((row_index, column_index))
+            formula_cache_missing_by_sheet[sheet_name] = missing_cells
         workbook.close()
+        formula_workbook.close()
 
     company_name = _extract_company_name(sheet_rows)
     sheets = {}
@@ -350,10 +368,26 @@ def read_excel_sheets(file_bytes: bytes, file_name: str = '') -> dict[str, pd.Da
         if frame.empty or frame.shape[1] == 0:
             continue
 
+        formula_cache_missing = []
+        missing_cells = set(formula_cache_missing_by_sheet.get(sheet_name, ()))
+        for frame_row_index, row in frame.iterrows():
+            source_row_index = header_index + 1 + int(frame_row_index)
+            label = row.iloc[0]
+            if label is None or not str(label).strip():
+                continue
+            for column_index, header in enumerate(headers):
+                period = _period_for_value(header, headers)
+                if period and (source_row_index, column_index) in missing_cells:
+                    formula_cache_missing.append({
+                        'period': period,
+                        'article': str(label),
+                    })
+
         table_name = _classify_sheet(sheet_name, frame)
         if table_name in sheets:
             table_name = f'sheet:{sheet_name}'
         frame.attrs['sheet_name'] = sheet_name
+        frame.attrs['formula_cache_missing'] = formula_cache_missing
         if company_name:
             frame.attrs['company_name'] = company_name
         sheets[table_name] = frame
@@ -362,12 +396,234 @@ def read_excel_sheets(file_bytes: bytes, file_name: str = '') -> dict[str, pd.Da
 
 
 def clean_num(value) -> float:
+    number = _validation_number(value)
+    return number if number is not None else 0.0
+
+
+def _validation_number(value) -> float | None:
     if value is None or pd.isna(value):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).strip().replace('\xa0', '').replace(' ', '').replace('%', '')
+    if text in {'', '-', '—', '–'}:
         return 0.0
+    is_negative = text.startswith('(') and text.endswith(')')
+    if is_negative:
+        text = text[1:-1]
+    if ',' in text and '.' in text:
+        decimal_separator = ',' if text.rfind(',') > text.rfind('.') else '.'
+        thousands_separator = '.' if decimal_separator == ',' else ','
+        text = text.replace(thousands_separator, '').replace(decimal_separator, '.')
+    else:
+        text = text.replace(',', '.')
     try:
-        return float(str(value).replace('\xa0', '').replace(' ', '').replace(',', '.').replace('%', ''))
+        number = float(text)
     except ValueError:
-        return 0.0
+        return None
+    return -number if is_negative else number
+
+
+def _normalized_label(value) -> str:
+    return re.sub(r'[^a-zа-я0-9]+', ' ', str(value).casefold()).strip()
+
+
+def _validation_line(frame: pd.DataFrame, period: str, aliases: tuple[str, ...]):
+    if frame.empty or not len(frame.columns):
+        return None
+    period_columns = [
+        column for column in frame.columns
+        if period in get_periods_for_column(column, frame.columns)
+    ]
+    if not period_columns:
+        return None
+    labels = frame.iloc[:, 0].astype(str).map(_normalized_label)
+    normalized_aliases = [_normalized_label(alias) for alias in aliases]
+    for alias in normalized_aliases:
+        for row_index in frame.index[labels == alias]:
+            value = _validation_number(frame.at[row_index, period_columns[0]])
+            if value is not None:
+                return str(frame.at[row_index, frame.columns[0]]), value
+    for alias in normalized_aliases:
+        matches = frame.index[labels.str.contains(alias, regex=False)]
+        for row_index in matches:
+            value = _validation_number(frame.at[row_index, period_columns[0]])
+            if value is not None:
+                return str(frame.at[row_index, frame.columns[0]]), value
+    return None
+
+
+def validate_financial_statements(sheets: dict[str, pd.DataFrame]) -> dict:
+    pnl = sheets.get('pnl', pd.DataFrame())
+    balance = sheets.get('balance', pd.DataFrame())
+    cashflow = sheets.get('cashflow', pd.DataFrame())
+    issues = []
+    checked = set()
+    checked_by_period = {}
+    period_checks = 0
+    period_relationships = (
+        'Валовая прибыль = выручка - себестоимость',
+        'EBITDA = валовая прибыль - коммерческие и административные расходы',
+        'EBIT = EBITDA - амортизация',
+        'Чистая прибыль ОПиУ = чистая прибыль ОДДС',
+        'Амортизация ОПиУ = амортизация в ОДДС',
+        'Чистое изменение денег = OCF + ICF + финансовый поток',
+        'Деньги на конец = деньги на начало + чистое изменение',
+        'Деньги на конец ОДДС = деньги в балансе',
+        'Активы = капитал + обязательства',
+    )
+    retained_earnings_relation = 'Нераспределенная прибыль = прошлый остаток + прибыль - дивиденды - изменение резерва'
+    periods = sorted(
+        {period for frame in (pnl, balance, cashflow) for period in get_periods(frame)},
+        key=_period_sort_key,
+    )
+    pnl_periods = set(get_periods(pnl))
+    balance_periods = sorted(get_periods(balance), key=_period_sort_key)
+    cashflow_periods = set(get_periods(cashflow))
+
+    for sheet_key, frame in [('pnl', pnl), ('balance', balance), ('cashflow', cashflow)]:
+        if frame.empty or not len(frame.columns):
+            continue
+        label_column = frame.columns[0]
+        for row_index, label in frame[label_column].items():
+            if label is None or not str(label).strip() or _normalized_label(label) in {'none', 'nan'}:
+                continue
+            for column in frame.columns:
+                period_set = get_periods_for_column(column, frame.columns)
+                if not period_set:
+                    continue
+                raw_value = frame.at[row_index, column]
+                if raw_value is None or pd.isna(raw_value) or not str(raw_value).strip():
+                    continue
+                if _validation_number(raw_value) is None:
+                    period = sorted(period_set, key=_period_sort_key)[0]
+                    issues.append({
+                        'period': period,
+                        'relation': 'Некорректное числовое значение',
+                        'articles': [str(label)],
+                        'message': f"За {format_period(period)}, лист «{frame.attrs.get('sheet_name', sheet_key)}», статья «{label}»: «{raw_value}» не является числом.",
+                    })
+
+        formula_groups = {}
+        for missing_formula in frame.attrs.get('formula_cache_missing', ()):
+            key = missing_formula['period']
+            formula_groups.setdefault(key, set()).add(missing_formula['article'])
+        for period, articles in formula_groups.items():
+            article_list = sorted(articles)
+            issues.append({
+                'period': period,
+                'relation': 'Формулы Excel без сохраненного результата',
+                'articles': article_list,
+                'message': f"За {format_period(period)}, лист «{frame.attrs.get('sheet_name', sheet_key)}» содержит формулы без сохраненных результатов в статьях: {', '.join(article_list)}. Пересчитайте формулы и сохраните книгу в Excel.",
+            })
+
+    def line(frame, period, aliases):
+        result = _validation_line(frame, period, aliases)
+        return result[1] if result else None
+
+    def compare(period, relation, articles, values, expected, actual):
+        nonlocal period_checks
+        if any(value is None for value in values):
+            return
+        checked.add(relation)
+        checked_by_period.setdefault(period, set()).add(relation)
+        period_checks += 1
+        tolerance = max(1.0, max(abs(value) for value in values) * 0.001)
+        difference = actual - expected
+        if abs(difference) > tolerance:
+            issues.append({
+                'period': period,
+                'relation': relation,
+                'articles': articles,
+                'difference': round(difference, 2),
+                'message': f'{relation} за {format_period(period)}: расхождение {difference:,.2f}. Проверьте статьи: {", ".join(articles)}.',
+            })
+
+    for period in periods:
+        revenue = line(pnl, period, ('Выручка', 'Revenue', 'Sales'))
+        cogs = line(pnl, period, ('Себестоимость', 'Cost of goods sold', 'Cost of sales', 'COGS'))
+        gross = line(pnl, period, ('Валовая прибыль', 'Gross profit'))
+        ebitda = line(pnl, period, ('EBITDA',))
+        selling = line(pnl, period, ('Коммерческие расходы', 'Selling expenses'))
+        administrative = line(pnl, period, ('Административные расходы', 'Administrative expenses'))
+        depreciation = line(pnl, period, ('Амортизация основных средств', 'Depreciation and amortization', 'Depreciation'))
+        ebit = line(pnl, period, ('Операционная прибыль (EBIT)', 'Operating profit (EBIT)', 'EBIT'))
+        net_income = line(pnl, period, ('Чистая прибыль', 'Net income', 'Net profit'))
+        cf_net_income = line(cashflow, period, ('Чистая прибыль отчетного периода', 'Net income for the period', 'Net income'))
+        cf_depreciation = line(cashflow, period, ('(+) Амортизация', 'Depreciation add-back', 'Depreciation'))
+        ocf = line(cashflow, period, ('Чистый денежный поток от операционной деятельности', 'Операционный денежный поток (OCF)', 'Net cash from operating activities', 'Operating cash flow'))
+        icf = line(cashflow, period, ('Чистый денежный поток от инвестиционной деятельности', 'Net cash from investing activities', 'Investing cash flow'))
+        financing_cf = line(cashflow, period, ('Чистый денежный поток от финансовой деятельности', 'Net cash from financing activities', 'Financing cash flow'))
+        net_cf = line(cashflow, period, ('Чистое изменение денежных средств', 'Net change in cash', 'Net cash flow'))
+        opening_cash = line(cashflow, period, ('Остаток денежных средств на начало', 'Cash at beginning of period', 'Opening cash'))
+        closing_cash = line(cashflow, period, ('Остаток денежных средств на конец', 'Cash at end of period', 'Closing cash'))
+        balance_cash = line(balance, period, ('Денежные средства', 'Cash and cash equivalents', 'Cash'))
+        retained_earnings = line(balance, period, ('Нераспределенная прибыль', 'Retained earnings'))
+        total_assets = line(balance, period, ('Баланс (итого активы)', 'Итого активы', 'Total assets'))
+        total_passives = line(balance, period, ('Баланс (итого капитал и обязательства)', 'Баланс (итого капитал', 'Итого капитал и обязательства', 'Total equity and liabilities'))
+        equity = line(balance, period, ('Итого собственный капитал', 'Total equity'))
+        total_liabilities = line(balance, period, ('Итого обязательства', 'Total liabilities'))
+        dividends = line(cashflow, period, ('Дивиденды, выплаченные', 'Dividends paid'))
+
+        compare(period, 'Валовая прибыль = выручка - себестоимость', ['Выручка', 'Себестоимость', 'Валовая прибыль'], [revenue, cogs, gross], revenue - abs(cogs) if revenue is not None and cogs is not None else 0, gross or 0)
+        compare(period, 'EBITDA = валовая прибыль - коммерческие и административные расходы', ['Валовая прибыль', 'Коммерческие расходы', 'Административные расходы', 'EBITDA'], [gross, selling, administrative, ebitda], gross - abs(selling) - abs(administrative) if gross is not None and selling is not None and administrative is not None else 0, ebitda or 0)
+        compare(period, 'EBIT = EBITDA - амортизация', ['EBITDA', 'Амортизация', 'EBIT'], [ebitda, depreciation, ebit], ebitda - abs(depreciation) if ebitda is not None and depreciation is not None else 0, ebit or 0)
+        compare(period, 'Чистая прибыль ОПиУ = чистая прибыль ОДДС', ['Чистая прибыль ОПиУ', 'Чистая прибыль ОДДС'], [net_income, cf_net_income], net_income or 0, cf_net_income or 0)
+        compare(period, 'Амортизация ОПиУ = амортизация в ОДДС', ['Амортизация ОПиУ', 'Амортизация ОДДС'], [depreciation, cf_depreciation], abs(depreciation) if depreciation is not None else 0, abs(cf_depreciation) if cf_depreciation is not None else 0)
+        compare(period, 'Чистое изменение денег = OCF + ICF + финансовый поток', ['Операционный поток', 'Инвестиционный поток', 'Финансовый поток', 'Чистое изменение денег'], [ocf, icf, financing_cf, net_cf], (ocf or 0) + (icf or 0) + (financing_cf or 0), net_cf or 0)
+        compare(period, 'Деньги на конец = деньги на начало + чистое изменение', ['Деньги на начало', 'Чистое изменение денег', 'Деньги на конец'], [opening_cash, net_cf, closing_cash], (opening_cash or 0) + (net_cf or 0), closing_cash or 0)
+        compare(period, 'Деньги на конец ОДДС = деньги в балансе', ['Деньги на конец ОДДС', 'Деньги в балансе'], [closing_cash, balance_cash], closing_cash or 0, balance_cash or 0)
+        if total_passives is None and equity is not None and total_liabilities is not None:
+            total_passives = equity + total_liabilities
+        compare(period, 'Активы = капитал + обязательства', ['Итого активы', 'Собственный капитал и обязательства'], [total_assets, total_passives], total_passives or 0, total_assets or 0)
+
+        previous_periods = [candidate for candidate in balance_periods if _period_sort_key(candidate) < _period_sort_key(period) and period_kind(candidate) == period_kind(period)]
+        if previous_periods:
+            previous_retained_earnings = line(balance, previous_periods[-1], ('Нераспределенная прибыль', 'Retained earnings'))
+            if previous_retained_earnings is not None and retained_earnings is not None and net_income is not None and dividends is not None:
+                previous_reserve = line(balance, previous_periods[-1], ('Резервный капитал', 'Reserve capital'))
+                current_reserve = line(balance, period, ('Резервный капитал', 'Reserve capital'))
+                reserve_change = (current_reserve or 0) - (previous_reserve or 0)
+                compare(period, retained_earnings_relation, ['Нераспределенная прибыль на начало', 'Чистая прибыль', 'Дивиденды', 'Изменение резервного капитала', 'Нераспределенная прибыль на конец'], [previous_retained_earnings, retained_earnings, net_income, dividends], previous_retained_earnings + net_income - abs(dividends) - reserve_change, retained_earnings)
+
+    period_coverage = []
+    for period in periods:
+        has_previous_period = any(
+            _period_sort_key(candidate) < _period_sort_key(period)
+            and period_kind(candidate) == period_kind(period)
+            for candidate in balance_periods
+        )
+        expected_relations = set()
+        if period in pnl_periods:
+            expected_relations.update(period_relationships[:3])
+        if period in pnl_periods and period in cashflow_periods:
+            expected_relations.update(period_relationships[3:5])
+        if period in cashflow_periods:
+            expected_relations.update(period_relationships[5:7])
+        if period in cashflow_periods and period in balance_periods:
+            expected_relations.add(period_relationships[7])
+        if period in balance_periods:
+            expected_relations.add(period_relationships[8])
+        if has_previous_period and period in pnl_periods and period in cashflow_periods and period in balance_periods:
+            expected_relations.add(retained_earnings_relation)
+        checked_relations = checked_by_period.get(period, set())
+        period_coverage.append({
+            'period': period,
+            'checked': len(checked_relations),
+            'expected': len(expected_relations),
+            'missing': sorted(expected_relations - checked_relations),
+        })
+
+    coverage_complete = bool(period_coverage) and all(not item['missing'] for item in period_coverage)
+
+    return {
+        'status': 'invalid' if issues else 'ok' if coverage_complete else 'partial' if checked else 'incomplete',
+        'checked': len(checked),
+        'period_checks': period_checks,
+        'relationships': 10,
+        'period_coverage': period_coverage,
+        'issues': issues,
+    }
 
 
 def get_val(frame: pd.DataFrame, year: str, keywords: list[str]) -> float:
@@ -687,6 +943,7 @@ def build_report(sheets: dict[str, pd.DataFrame]) -> dict:
         raise ValueError('В книге не найдено листов с табличными данными.')
 
     tables = sheets
+    validation = validate_financial_statements(tables)
     model = compute_financial_model(
         tables.get('pnl', pd.DataFrame()),
         tables.get('balance', pd.DataFrame()),
@@ -717,6 +974,7 @@ def build_report(sheets: dict[str, pd.DataFrame]) -> dict:
             (frame.attrs['company_name'] for frame in tables.values() if frame.attrs.get('company_name')),
             None,
         ),
+        'validation': validation,
         'periods': [
             {'key': period, 'label': format_period(period), 'kind': period_kind(period)}
             for period in period_keys

@@ -456,8 +456,33 @@ async function analyzeFile(file) {
   form.append('file', file);
   try {
     const report = await responseJson(await fetch('/api/analyze/', { method: 'POST', body: form }));
-    showNotice('Отчёт обработан. Данные не сохраняются в браузере после закрытия страницы.');
     displayReport(report, file.name);
+    const validation = report.validation || {};
+    const coverageLines = (validation.period_coverage || [])
+      .filter((item) => item.missing?.length)
+      .map((item) => {
+        const label = currentReport.periods?.find((period) => period.key === item.period)?.label || item.period;
+        return `${label}: проверено ${item.checked} из ${item.expected}; не хватает статей для связей: ${item.missing.join('; ')}`;
+      });
+    if (validation.issues?.length) {
+      const formulaIssues = validation.issues.filter((issue) => issue.relation === 'Формулы Excel без сохраненного результата');
+      const issueHeader = formulaIssues.length === validation.issues.length
+        ? 'Обнаружены формулы без сохранённых результатов. Пересчитайте их и сохраните книгу:'
+        : `Найдены несоответствия (${validation.issues.length}). Проверьте указанные статьи:`;
+      const notice = [
+        issueHeader,
+        ...validation.issues.map((issue) => `• ${issue.message}`),
+      ];
+      if (coverageLines.length) notice.push('', 'Некоторые связи не удалось проверить:', ...coverageLines);
+      showNotice(notice.join('\n'), true);
+    } else if (validation.status === 'incomplete' || validation.status === 'partial') {
+      showNotice([
+        'Проверка неполная. Отчёт обработан, но перечисленные связи не удалось проверить:',
+        ...coverageLines,
+      ].join('\n'));
+    } else {
+      showNotice(`Отчёт обработан. Проверено связей: ${validation.checked} из ${validation.relationships} (${validation.period_checks} сверок по периодам). Несоответствий не найдено. Данные не сохраняются в браузере после закрытия страницы.`);
+    }
     setConnection(true, 'Файл обработан');
   } catch (error) {
     showNotice(error.message, true);

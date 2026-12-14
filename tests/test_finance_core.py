@@ -6,7 +6,14 @@ import pandas as pd
 from openpyxl import Workbook
 
 from api_common import save_report_to_database
-from finance_core import build_report, compute_financial_model, get_periods, read_excel_sheets
+from finance_core import (
+    build_report,
+    clean_num,
+    compute_financial_model,
+    get_periods,
+    read_excel_sheets,
+    validate_financial_statements,
+)
 
 
 class FinanceCoreTests(unittest.TestCase):
@@ -46,6 +53,24 @@ class FinanceCoreTests(unittest.TestCase):
         self.assertEqual(report['summary'][0]['Кв. 1 / 2024'], 200)
         self.assertEqual(report['tables']['sheet:Sales by Region']['title'], 'Sales by Region')
 
+    def test_overview_sheet_does_not_consume_financial_statement_classification(self):
+        workbook = Workbook()
+        overview = workbook.active
+        overview.title = 'Обзор экспорта'
+        overview.append(['Название листа Numbers', 'Название таблицы Numbers'])
+        overview.append(['ОПиУ', 'Таблица 1'])
+        pnl = workbook.create_sheet('ОПиУ')
+        pnl.append(['Статья доходов и расходов', '2024'])
+        pnl.append(['Выручка от реализации', 100])
+        stream = io.BytesIO()
+        workbook.save(stream)
+
+        sheets = read_excel_sheets(stream.getvalue(), 'report.xlsx')
+
+        self.assertIn('pnl', sheets)
+        self.assertEqual(sheets['pnl'].attrs['sheet_name'], 'ОПиУ')
+        self.assertIn('sheet:Обзор экспорта', sheets)
+
     def test_company_name_from_workbook_metadata_is_in_report(self):
         workbook = Workbook()
         sheet = workbook.active
@@ -72,6 +97,106 @@ class FinanceCoreTests(unittest.TestCase):
         report = build_report(read_excel_sheets(stream.getvalue(), 'report.xlsx'))
 
         self.assertEqual(report['company_name'], 'ТОО «Алатау ПромСнаб»')
+
+    def test_excel_formula_without_cached_result_is_reported(self):
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = 'Income Statement'
+        sheet.append(['Metric', '2024'])
+        sheet.append(['Revenue', '=1+1'])
+        stream = io.BytesIO()
+        workbook.save(stream)
+
+        report = build_report(read_excel_sheets(stream.getvalue(), 'report.xlsx'))
+
+        formula_issue = next(
+            issue for issue in report['validation']['issues']
+            if issue['relation'] == 'Формулы Excel без сохраненного результата'
+        )
+        self.assertEqual(formula_issue['period'], '2024')
+        self.assertIn('Revenue', formula_issue['message'])
+        self.assertIn('Пересчитайте формулы', formula_issue['message'])
+
+    def test_report_flags_non_numeric_values_and_linkage_mismatches(self):
+        sheets = {
+            'pnl': pd.DataFrame([
+                ['Revenue', 'ошибка'], ['Cost of goods sold', -50], ['Gross profit', 60],
+                ['EBITDA', 40], ['Selling expenses', -5], ['Administrative expenses', -5],
+                ['Depreciation', -2], ['Operating profit (EBIT)', 39], ['Net income', 20],
+            ], columns=['Metric', '2024']),
+            'balance': pd.DataFrame([
+                ['Cash and cash equivalents', 30],
+            ], columns=['Metric', '2024']),
+            'cashflow': pd.DataFrame([
+                ['Net income for the period', 18], ['Depreciation add-back', 2],
+                ['Net cash from operating activities', 6], ['Net cash from investing activities', -2],
+                ['Net cash from financing activities', 1], ['Net change in cash', 5],
+                ['Cash at beginning of period', 10], ['Cash at end of period', 15],
+            ], columns=['Metric', '2024']),
+        }
+
+        report = build_report(sheets)
+
+        validation = report['validation']
+        self.assertEqual(validation['status'], 'invalid')
+        self.assertEqual(validation['relationships'], 10)
+        messages = [issue['message'] for issue in validation['issues']]
+        self.assertTrue(any('ошибка' in message for message in messages))
+        self.assertTrue(any('за 2024' in message for message in messages))
+        self.assertTrue(any('EBITDA' in message for message in messages))
+        self.assertTrue(any('Чистая прибыль' in message for message in messages))
+        self.assertTrue(any('Деньги на конец ОДДС' in message for message in messages))
+
+    def test_numeric_parser_handles_parenthesized_negative_values(self):
+        self.assertEqual(clean_num('(1,234.50)'), -1234.5)
+        self.assertEqual(clean_num('(1 234,50)'), -1234.5)
+
+    def test_retained_earnings_check_accounts_for_reserve_transfer(self):
+        sheets = {
+            'pnl': pd.DataFrame([['Net income', 10, 10, 20]], columns=['Metric', '2022', '2023', '2024']),
+            'balance': pd.DataFrame([
+                ['Retained earnings', 90, 100, 110], ['Reserve capital', 10, 10, 15],
+            ], columns=['Metric', '2022', '2023', '2024']),
+            'cashflow': pd.DataFrame([['Dividends paid', 0, 0, -5]], columns=['Metric', '2022', '2023', '2024']),
+        }
+
+        validation = validate_financial_statements(sheets)
+
+        self.assertFalse(any('нераспределенная прибыль' in issue['relation'].casefold() for issue in validation['issues']))
+
+    def test_validation_reports_missing_relationships_per_period(self):
+        sheets = {
+            'pnl': pd.DataFrame([
+                ['Revenue', 100, None], ['Cost of goods sold', -50, None],
+                ['Gross profit', 50, None], ['EBITDA', 40, None],
+                ['Selling expenses', -5, None], ['Administrative expenses', -5, None],
+                ['Depreciation', -2, None], ['Operating profit (EBIT)', 38, None],
+                ['Net income', 10, 20],
+            ], columns=['Metric', '2023', '2024']),
+            'balance': pd.DataFrame([
+                ['Cash and cash equivalents', 10, 14, None], ['Retained earnings', 90, 100, 120],
+                ['Total assets', 200, 200, None], ['Total equity and liabilities', 200, 200, None],
+            ], columns=['Metric', '2022', '2023', '2024']),
+            'cashflow': pd.DataFrame([
+                ['Net income for the period', 10, 20], ['Depreciation add-back', 2, None],
+                ['Net cash from operating activities', 5, None],
+                ['Net cash from investing activities', -2, None],
+                ['Net cash from financing activities', 1, None], ['Net change in cash', 4, None],
+                ['Cash at beginning of period', 10, None], ['Cash at end of period', 14, None],
+                ['Dividends paid', 0, 0],
+            ], columns=['Metric', '2023', '2024']),
+        }
+
+        validation = validate_financial_statements(sheets)
+
+        self.assertEqual(validation['status'], 'partial')
+        coverage_2022 = next(item for item in validation['period_coverage'] if item['period'] == '2022')
+        self.assertEqual(coverage_2022['checked'], 1)
+        self.assertEqual(coverage_2022['expected'], 1)
+        coverage_2024 = next(item for item in validation['period_coverage'] if item['period'] == '2024')
+        self.assertEqual(coverage_2024['checked'], 2)
+        self.assertEqual(coverage_2024['expected'], 10)
+        self.assertEqual(len(coverage_2024['missing']), 8)
 
     def test_reconciliation_sheet_gets_calculated_values(self):
         workbook = Workbook()
