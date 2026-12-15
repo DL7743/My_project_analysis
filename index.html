@@ -28,13 +28,24 @@
 
     <div class="shell">
       <aside class="sidebar">
-        <div class="sidebar-heading">ОТЧЁТНОСТЬ</div>
-        <nav class="navigation" aria-label="Разделы отчёта">
-          <button class="nav-item is-active" data-view="pnl" type="button"><span class="nav-index">01</span>ОПиУ</button>
-          <button class="nav-item" data-view="balance" type="button"><span class="nav-index">02</span>Баланс</button>
-          <button class="nav-item" data-view="cashflow" type="button"><span class="nav-index">03</span>Денежный поток</button>
-          <button class="nav-item" data-view="summary" type="button"><span class="nav-index">04</span>Сводка и ИИ</button>
+        <div class="sidebar-heading">РАБОЧИЕ ПРОСТРАНСТВА</div>
+        <nav class="module-navigation" aria-label="Модули платформы">
+          <button class="module-nav-item is-active" data-module="reporting" type="button"><span class="module-icon">01</span><span><strong>Отчётность</strong><small>Excel и анализ</small></span></button>
+          <button class="module-nav-item" data-module="model" type="button"><span class="module-icon">02</span><span><strong>Финансовая модель</strong><small>Прогнозы и сценарии</small></span></button>
+          <button class="module-nav-item" data-module="valuation" type="button"><span class="module-icon">03</span><span><strong>Оценка компании</strong><small>DCF и чувствительность</small></span></button>
+          <button class="module-nav-item" data-module="investment" type="button"><span class="module-icon">04</span><span><strong>Оценка инвестиций</strong><small>NPV и IRR</small></span></button>
         </nav>
+
+        <div id="report-subnavigation" class="report-subnavigation">
+          <div class="sidebar-heading">РАЗДЕЛЫ ОТЧЁТА</div>
+          <nav class="navigation" aria-label="Разделы отчёта">
+            <button class="nav-item is-active" data-view="pnl" type="button"><span class="nav-index">01</span>ОПиУ</button>
+            <button class="nav-item" data-view="balance" type="button"><span class="nav-index">02</span>Баланс</button>
+            <button class="nav-item" data-view="cashflow" type="button"><span class="nav-index">03</span>Денежный поток</button>
+            <button class="nav-item" data-view="summary" type="button"><span class="nav-index">04</span>Сводка и ИИ</button>
+          </nav>
+        </div>
+
         <div class="sidebar-bottom">
           <span class="small-label">ИСТОЧНИК</span>
           <strong>Excel / Neon</strong>
@@ -119,7 +130,63 @@
           <div id="print-report" class="print-report" aria-label="Отчёт для печати"></div>
         </section>
 
-        <footer class="page-footer"><span id="footer-file">Данные не сохранены в браузере</span><span>ФИНАНСОВАЯ ОТЧЁТНОСТЬ</span></footer>
+        <section id="model-module" class="module-panel" hidden>
+          <div class="module-header"><div><p class="eyebrow">ПРОГНОЗНАЯ МОДЕЛЬ</p><h1>Финансовая модель</h1></div><span class="status-tag">Тестовый расчёт</span></div>
+          <div class="assumption-layout">
+            <aside class="assumption-panel">
+              <div class="section-heading"><div><p class="eyebrow">ПАРАМЕТРЫ</p><h2>Допущения</h2></div></div>
+              <label>Рост выручки, % в год<input id="model-growth" type="number" value="10" step="0.1"></label>
+              <label>Маржа EBITDA, %<input id="model-ebitda-margin" type="number" value="20" step="0.1"></label>
+              <label>Налоговая ставка, %<input id="model-tax-rate" type="number" value="20" step="0.1"></label>
+              <label>Сценарий<select id="model-scenario"><option value="base">Базовый</option><option value="optimistic">Оптимистичный</option><option value="pessimistic">Пессимистичный</option></select></label>
+              <button class="button button-dark" id="model-run" type="button">Пересчитать прогноз</button>
+            </aside>
+            <div class="forecast-panel">
+              <div class="section-heading"><div><p class="eyebrow">ПРОГНОЗ НА ТРИ ПЕРИОДА</p><h2>Ключевые значения</h2></div></div>
+              <div id="model-results" class="forecast-grid"></div>
+              <div id="model-chart" class="chart module-chart" aria-label="График финансового прогноза"></div>
+            </div>
+          </div>
+        </section>
+
+        <section id="valuation-module" class="module-panel" hidden>
+          <div class="module-header"><div><p class="eyebrow">МЕТОД ДИСКОНТИРОВАННЫХ ПОТОКОВ</p><h1>Оценка компании</h1></div><span class="status-tag">DCF</span></div>
+          <div class="valuation-layout">
+            <aside class="assumption-panel">
+              <label>WACC, %<input id="valuation-wacc" type="number" value="12" step="0.1"></label>
+              <label>Темп роста после прогнозного периода, %<input id="valuation-terminal-growth" type="number" value="3" step="0.1"></label>
+              <label>Чистый долг<input id="valuation-net-debt" type="number" value="0" step="1"></label>
+              <button class="button button-dark" id="valuation-run" type="button">Рассчитать стоимость</button>
+            </aside>
+            <div>
+              <div id="valuation-cards" class="valuation-cards"></div>
+              <div class="section-heading"><div><p class="eyebrow">ЧУВСТВИТЕЛЬНОСТЬ</p><h2>Стоимость собственного капитала</h2></div></div>
+              <div id="sensitivity-table" class="table-scroll"></div>
+            </div>
+          </div>
+        </section>
+
+        <section id="investment-module" class="module-panel" hidden>
+          <div class="module-header"><div><p class="eyebrow">ДЕНЕЖНЫЕ ПОТОКИ ПРОЕКТА</p><h1>Оценка инвестиций</h1></div><span class="status-tag">NPV / IRR</span></div>
+          <div class="investment-layout">
+            <aside class="assumption-panel">
+              <label>Первоначальная инвестиция<input id="investment-initial" type="number" value="1000000" step="1000"></label>
+              <label>Ставка дисконтирования, %<input id="investment-rate" type="number" value="12" step="0.1"></label>
+              <label>Денежные потоки по годам<textarea id="investment-flows" rows="5">250000
+300000
+350000
+400000
+450000</textarea></label>
+              <button class="button button-dark" id="investment-run" type="button">Рассчитать проект</button>
+            </aside>
+            <div>
+              <div id="investment-cards" class="valuation-cards"></div>
+              <div id="investment-chart" class="chart module-chart" aria-label="График денежных потоков"></div>
+            </div>
+          </div>
+        </section>
+
+        <footer class="page-footer"><span id="footer-file">Данные не сохранены в браузере</span><span>ФИНАНСОВАЯ ПЛАТФОРМА</span></footer>
       </main>
     </div>
   </body>

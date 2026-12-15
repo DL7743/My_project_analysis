@@ -568,4 +568,198 @@ document.querySelector('#question-input').addEventListener('keydown', (event) =>
 document.querySelector('#save-button').addEventListener('click', saveToDatabase);
 document.querySelector('#print-trigger').addEventListener('click', downloadPdf);
 
+let activeModule = 'reporting';
+
+function setActiveModule(moduleName) {
+  activeModule = moduleName;
+  document.querySelectorAll('.module-nav-item').forEach((item) => {
+    item.classList.toggle('is-active', item.dataset.module === moduleName);
+  });
+  document.querySelector('#report-subnavigation').hidden = moduleName !== 'reporting';
+  document.querySelector('#empty-state').hidden = moduleName !== 'reporting' || !!currentReport;
+  document.querySelector('#dashboard').hidden = moduleName !== 'reporting' || !currentReport;
+  document.querySelector('#model-module').hidden = moduleName !== 'model';
+  document.querySelector('#valuation-module').hidden = moduleName !== 'valuation';
+  document.querySelector('#investment-module').hidden = moduleName !== 'investment';
+  document.querySelector('.page-heading').hidden = moduleName !== 'reporting';
+
+  const headings = {
+    reporting: ['ФИНАНСОВЫЙ ОБЗОР', 'Отчётность'],
+    model: ['ФИНАНСОВОЕ ПРОЕКТИРОВАНИЕ', 'Финансовая модель'],
+    valuation: ['ОЦЕНКА БИЗНЕСА', 'Оценка компании'],
+    investment: ['ИНВЕСТИЦИОННЫЙ АНАЛИЗ', 'Оценка инвестиций'],
+  };
+  document.querySelector('#view-kicker').textContent = headings[moduleName][0];
+  document.querySelector('#view-title').textContent = headings[moduleName][1];
+  if (moduleName === 'model') runFinancialModel();
+  if (moduleName === 'valuation') runValuation();
+  if (moduleName === 'investment') runInvestment();
+}
+
+document.querySelector('.module-navigation').addEventListener('click', (event) => {
+  const button = event.target.closest('.module-nav-item');
+  if (button) setActiveModule(button.dataset.module);
+});
+
+function sourceBaseValue(key, fallback) {
+  if (!currentReport?.model) return fallback;
+  const values = Object.values(currentReport.model);
+  return Number(values.at(-1)?.[key]) || fallback;
+}
+
+function makeForecastCard(container, label, value, note = '') {
+  const card = document.createElement('article');
+  card.className = 'forecast-card';
+  const name = document.createElement('span');
+  name.textContent = label;
+  const amount = document.createElement('strong');
+  amount.textContent = value;
+  card.append(name, amount);
+  if (note) {
+    const detail = document.createElement('em');
+    detail.textContent = note;
+    card.append(detail);
+  }
+  container.append(card);
+}
+
+function renderModuleChart(elementId, names, series, colors) {
+  if (!window.Plotly) return;
+  const x = series[0].map((_, index) => `Год ${index + 1}`);
+  window.Plotly.react(elementId, series.map((values, index) => ({
+    name: names[index], x, y: values, type: 'bar', marker: { color: colors[index] },
+  })), {
+    barmode: 'group', margin: { t: 12, r: 12, b: 42, l: 56 },
+    paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)',
+    font: { family: 'DM Sans, sans-serif', color: '#66756e', size: 11 },
+  }, { responsive: true, displayModeBar: false });
+}
+
+function runFinancialModel() {
+  const growthInput = Number(document.querySelector('#model-growth').value) / 100;
+  const marginInput = Number(document.querySelector('#model-ebitda-margin').value) / 100;
+  const taxInput = Number(document.querySelector('#model-tax-rate').value) / 100;
+  const scenario = document.querySelector('#model-scenario').value;
+  const scenarioFactor = scenario === 'optimistic' ? 1.12 : scenario === 'pessimistic' ? 0.88 : 1;
+  let revenue = sourceBaseValue('rev', 1000000);
+  const margin = marginInput * scenarioFactor;
+  const growth = growthInput * (scenario === 'optimistic' ? 1.15 : scenario === 'pessimistic' ? 0.75 : 1);
+  const revenues = [];
+  const ebitda = [];
+
+  for (let index = 1; index <= 3; index += 1) {
+    revenue *= 1 + growth;
+    revenues.push(revenue);
+    ebitda.push(revenue * margin);
+  }
+
+  const container = document.querySelector('#model-results');
+  container.replaceChildren();
+  revenues.forEach((value, index) => {
+    makeForecastCard(container, `${index + 1}-й прогнозный год`, currency(value), `EBITDA ${currency(ebitda[index])} · Чистая прибыль ${currency(ebitda[index] * (1 - taxInput))}`);
+  });
+  renderModuleChart('model-chart', ['Выручка', 'EBITDA'], [revenues, ebitda], ['#173d35', '#3987a0']);
+}
+
+function calculateNPV(rate, flows) {
+  return flows.reduce((sum, flow, index) => sum + flow / ((1 + rate) ** index), 0);
+}
+
+function calculateIRR(flows) {
+  let rate = 0.1;
+  for (let iteration = 0; iteration < 100; iteration += 1) {
+    let npv = 0;
+    let derivative = 0;
+    flows.forEach((flow, index) => {
+      npv += flow / ((1 + rate) ** index);
+      if (index > 0) derivative -= index * flow / ((1 + rate) ** (index + 1));
+    });
+    if (Math.abs(npv) < 0.0001) break;
+    if (!Number.isFinite(derivative) || Math.abs(derivative) < 1e-12) break;
+    rate -= npv / derivative;
+  }
+  return rate;
+}
+
+function runValuation() {
+  const wacc = Number(document.querySelector('#valuation-wacc').value) / 100;
+  const terminalGrowth = Number(document.querySelector('#valuation-terminal-growth').value) / 100;
+  const netDebt = Number(document.querySelector('#valuation-net-debt').value);
+  const lastRevenue = sourceBaseValue('rev', 1000000);
+  const margin = sourceBaseValue('ebitda', lastRevenue * 0.2) / lastRevenue || 0.2;
+  const cashFlows = [1, 2, 3].map((year) => lastRevenue * (1.08 ** year) * margin);
+  const enterpriseValue = wacc <= terminalGrowth
+    ? 0
+    : cashFlows.reduce((sum, flow, index) => sum + flow / ((1 + wacc) ** (index + 1)), 0)
+      + (cashFlows[2] * (1 + terminalGrowth) / (wacc - terminalGrowth)) / ((1 + wacc) ** 3);
+  const equityValue = enterpriseValue - netDebt;
+
+  const cards = document.querySelector('#valuation-cards');
+  cards.replaceChildren();
+  makeForecastCard(cards, 'Стоимость предприятия', currency(enterpriseValue), 'DCF, 3 года');
+  makeForecastCard(cards, 'Чистый долг', currency(netDebt), 'Из допущения');
+  makeForecastCard(cards, 'Стоимость собственного капитала', currency(equityValue), 'Предварительная оценка');
+
+  const waccValues = [wacc - 0.02, wacc - 0.01, wacc, wacc + 0.01, wacc + 0.02];
+  const growthValues = [terminalGrowth - 0.01, terminalGrowth, terminalGrowth + 0.01];
+  const table = document.createElement('table');
+  table.className = 'sensitivity-grid';
+  const head = document.createElement('thead');
+  const headRow = document.createElement('tr');
+  headRow.append(Object.assign(document.createElement('th'), { textContent: 'WACC / рост' }));
+  growthValues.forEach((growth) => {
+    headRow.append(Object.assign(document.createElement('th'), { textContent: `${(growth * 100).toFixed(1)}%` }));
+  });
+  head.append(headRow);
+  const body = document.createElement('tbody');
+  waccValues.forEach((waccValue) => {
+    if (waccValue <= terminalGrowth) return;
+    const row = document.createElement('tr');
+    row.append(Object.assign(document.createElement('th'), { textContent: `${(waccValue * 100).toFixed(1)}%` }));
+    growthValues.forEach((growthValue) => {
+      const cell = document.createElement('td');
+      if (growthValue >= waccValue) {
+        cell.textContent = '—';
+      } else {
+        const value = cashFlows.reduce((sum, flow, index) => sum + flow / ((1 + waccValue) ** (index + 1)), 0)
+          + (cashFlows[2] * (1 + growthValue) / (waccValue - growthValue)) / ((1 + waccValue) ** 3);
+        cell.textContent = currency(value - netDebt);
+      }
+      row.append(cell);
+    });
+    body.append(row);
+  });
+  table.append(head, body);
+  document.querySelector('#sensitivity-table').replaceChildren(table);
+}
+
+function runInvestment() {
+  const initial = Number(document.querySelector('#investment-initial').value);
+  const discountRate = Number(document.querySelector('#investment-rate').value) / 100;
+  const flows = document.querySelector('#investment-flows').value
+    .split(/\n|,/).map((value) => Number(value.trim())).filter((value) => Number.isFinite(value));
+  const allFlows = [-Math.abs(initial), ...flows];
+  const npv = calculateNPV(discountRate, allFlows);
+  const irr = calculateIRR(allFlows);
+  let cumulative = -Math.abs(initial);
+  let payback = null;
+  for (let index = 0; index < flows.length; index += 1) {
+    cumulative += flows[index];
+    if (payback === null && cumulative >= 0) payback = index + 1;
+  }
+
+  const cards = document.querySelector('#investment-cards');
+  cards.replaceChildren();
+  makeForecastCard(cards, 'NPV', currency(npv), 'Приведённая стоимость');
+  makeForecastCard(cards, 'IRR', `${(Number.isFinite(irr) ? irr * 100 : 0).toFixed(2)}%`, 'Внутренняя доходность');
+  makeForecastCard(cards, 'Срок окупаемости', payback ? `${payback} лет` : 'Не достигнут', 'Без дисконтирования');
+  renderModuleChart('investment-chart', ['Денежный поток'], [allFlows], ['#3987a0']);
+}
+
+document.querySelector('#model-run').addEventListener('click', runFinancialModel);
+document.querySelector('#model-scenario').addEventListener('change', runFinancialModel);
+document.querySelector('#valuation-run').addEventListener('click', runValuation);
+document.querySelector('#investment-run').addEventListener('click', runInvestment);
+
+setActiveModule('reporting');
 loadFromDatabase();

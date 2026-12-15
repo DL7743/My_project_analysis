@@ -1,4 +1,7 @@
 import io
+import re
+import unicodedata
+from xml.sax.saxutils import escape
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
@@ -31,6 +34,22 @@ def _format_value(value) -> str:
     if isinstance(value, (int, float)):
         return f'{value:,.0f}'.replace(',', ' ')
     return str(value)
+
+
+def _paragraph_text(value) -> str:
+    text = ''.join(
+        character
+        for character in _format_value(value)
+        if character >= ' ' or character in '\t\n'
+    )
+    return escape(text)
+
+
+def _ascii_filename(source_name: str) -> str:
+    normalized = unicodedata.normalize('NFKD', source_name)
+    ascii_name = normalized.encode('ascii', 'ignore').decode('ascii')
+    ascii_name = re.sub(r'[^A-Za-z0-9_.-]+', '-', ascii_name).strip('-._')
+    return ascii_name or 'financial-report'
 
 
 @router.post('/api/pdf/')
@@ -94,7 +113,7 @@ def create_pdf(request: PdfRequest):
     story = [
         Paragraph('Финансовый отчёт', title_style),
         Spacer(1, 3 * mm),
-        Paragraph(str(company), heading_style),
+        Paragraph(_paragraph_text(company), heading_style),
         Spacer(1, 3 * mm),
     ]
 
@@ -103,12 +122,12 @@ def create_pdf(request: PdfRequest):
     def add_table(title: str, columns: list, rows: list[dict]) -> None:
         if not rows:
             return
-        story.append(Paragraph(title, heading_style))
+        story.append(Paragraph(_paragraph_text(title), heading_style))
         story.append(Spacer(1, 2 * mm))
-        table_data = [[Paragraph(str(column), table_header_style) for column in columns]]
+        table_data = [[Paragraph(_paragraph_text(column), table_header_style) for column in columns]]
         for row in rows:
             table_data.append([
-                Paragraph(_format_value(row.get(column)), body_style)
+                Paragraph(_paragraph_text(row.get(column)), body_style)
                 for column in columns
             ])
         column_count = max(len(columns), 1)
@@ -156,12 +175,16 @@ def create_pdf(request: PdfRequest):
         for block in request.ai_answer.strip().split('\n'):
             text = block.strip()
             if text:
-                story.append(Paragraph(text.replace('&', '&amp;'), body_style))
+                story.append(Paragraph(_paragraph_text(text), body_style))
                 story.append(Spacer(1, 1 * mm))
 
-    doc.build(story)
+    try:
+        doc.build(story)
+    except Exception as error:
+        raise HTTPException(status_code=500, detail='Не удалось сформировать PDF-документ.') from error
+
     buffer.seek(0)
-    filename = f"{request.source_name}-report.pdf".replace(' ', '-')
+    filename = f'{_ascii_filename(request.source_name)}-report.pdf'
     return StreamingResponse(
         buffer,
         media_type='application/pdf',
