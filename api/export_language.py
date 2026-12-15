@@ -1,0 +1,48 @@
+EXPORT_LABELS = {
+    'ru': {
+        'overview': 'Обзор',
+        'source': 'Источник',
+        'company': 'Компания',
+        'company_fallback': 'Финансовый отчёт',
+        'summary_sheet': 'Показатели модели',
+        'metric': 'Показатель',
+        'summary_heading': 'Показатели расчётной модели',
+        'source_sheet': 'Исходный лист',
+        'assumptions_heading': 'Ключевые допущения',
+        'parameter': 'Параметр',
+        'value': 'Значение',
+        'results_heading': 'Результаты расчёта',
+        'assessment': 'Текстовая оценка',
+        'ai_analysis': 'Анализ Gemini',
+        'validation_heading': 'Проверка отчётности',
+        'validation_status': 'Статус',
+        'checked_relationships': 'Проверено связей',
+        'total_checks': 'Всего сверок',
+        'table': 'Таблица',
+    },
+    'en': {
+        'overview': 'Overview',
+        'source': 'Source',
+        'company': 'Company',
+        'company_fallback': 'Source workbook',
+        'summary_sheet': 'Model indicators',
+        'metric': 'Metric',
+        'summary_heading': 'Model-derived indicators',
+        'source_sheet': 'Source sheet',
+        'assumptions_heading': 'Key assumptions',
+        'parameter': 'Parameter',
+        'value': 'Value',
+        'results_heading': 'Calculation results',
+        'assessment': 'Written assessment',
+        'ai_analysis': 'AI analysis',
+        'validation_heading': 'Report validation',
+        'validation_status': 'Status',
+        'checked_relationships': 'Relationships checked',
+        'total_checks': 'Total checks',
+        'table': 'Table',
+    },
+}
+
+
+def export_labels(language: str) -> dict[str, str]:
+    return EXPORT_LABELS.get(language, EXPORT_LABELS['ru'])

@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 
@@ -10,39 +11,51 @@ logger = logging.getLogger(__name__)
 
 
 class AnalysisRequest(BaseModel):
-    report: dict
+    report: dict = Field(default_factory=dict)
+    module: str = Field(default='reporting', max_length=40)
+    module_context: dict = Field(default_factory=dict)
     question: str = Field(default='', max_length=2000)
+
+
+def build_analysis_prompt(module: str, report: dict, module_context: dict, question: str) -> str:
+    module_names = {
+        'reporting': 'анализ финансовой отчётности',
+        'model': 'финансовое моделирование и сценарный прогноз',
+        'valuation': 'оценка компании методом DCF',
+        'investment': 'оценка инвестиционного проекта',
+    }
+    context = {
+        'report': report,
+        'module_results': module_context,
+    }
+    data = json.dumps(context, ensure_ascii=False, default=str)[:30000]
+    task = module_names.get(module, 'финансовый анализ')
+    instruction = (
+        f'Ты финансовый аналитик. Отвечай по-русски и подготовь текстовую оценку для модуля «{task}». '
+        'Разделяй факты из данных и интерпретации, указывай ключевые драйверы, риски, '
+        'чувствительность к допущениям и практические следующие шаги. '
+        'Не выдумывай отсутствующие цифры. Если расчёт предварительный или данных мало, '
+        'явно укажи ограничения и не называй результат инвестиционной рекомендацией.'
+    )
+    if question.strip():
+        instruction += f'\n\nВопрос пользователя: {question.strip()}'
+    return f'{instruction}\n\nДанные (JSON):\n{data}'
 
 
 @router.post('/api/ai/')
 def analyze_with_ai(request: AnalysisRequest):
     api_key = os.getenv('GEMINI_API_KEY', '').strip()
     if not api_key:
-        raise HTTPException(status_code=503, detail='Добавьте GEMINI_API_KEY в переменные окружения Vercel.')
+        raise HTTPException(status_code=503, detail='Добавьте GEMINI_API_KEY в переменные окружения сервера.')
 
-    summary = request.report.get('summary', [])
-    tables = request.report.get('tables', {})
-    raw_blocks = []
-    for table_name, table in tables.items():
-        rows = table.get('rows', [])
-        if rows:
-            raw_blocks.append(f'=== {table_name.upper()} ===\n{rows[:250]}')
-    report_text = f'Итоговые показатели: {summary}\n\n' + '\n\n'.join(raw_blocks)
-
-    if request.question.strip():
-        prompt = (
-            'Ты финансовый аналитик. Ответь по-русски, опираясь только на данные ниже. '
-            'Если данных недостаточно, явно скажи об этом.\n\n'
-            f'Данные:\n{report_text}\n\nВопрос: {request.question.strip()}'
-        )
-    else:
-        prompt = (
-            'Ты опытный финансовый директор. Составь профессиональный аудит на русском языке: '
-            'динамика выручки и прибыли, причины отличий операционного потока от чистой прибыли, '
-            'финансовая устойчивость, ключевые риски и три конкретные рекомендации. '
-            'Опирайся только на данные; не выдумывай отсутствующие показатели.\n\n'
-            f'Данные:\n{report_text}'
-        )
+    if not request.report and not request.module_context:
+        raise HTTPException(status_code=400, detail='Нет данных для анализа. Загрузите отчёт или выполните расчёт модуля.')
+    prompt = build_analysis_prompt(
+        request.module,
+        request.report,
+        request.module_context,
+        request.question,
+    )
 
     try:
         from google import genai

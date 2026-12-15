@@ -289,6 +289,51 @@ class FinanceCoreTests(unittest.TestCase):
         self.assertIsNotNone(model['2024-02']['ocf'])
         self.assertIsNotNone(model['2024']['ocf'])
 
+    def test_summary_uses_reported_ebitda_when_source_statement_provides_it(self):
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = 'Income Statement'
+        sheet.append(['Metric', '2024'])
+        sheet.append(['Revenue', 1000000])
+        sheet.append(['EBITDA', 200000])
+        stream = io.BytesIO()
+        workbook.save(stream)
+
+        report = build_report(read_excel_sheets(stream.getvalue(), 'report.xlsx'))
+        summary = {row['Показатель']: row['2024'] for row in report['summary']}
+        raw_ebitda = next(
+            row['2024']
+            for row in report['tables']['pnl']['rows']
+            if row['Metric'] == 'EBITDA'
+        )
+
+        self.assertEqual(summary['EBITDA'], raw_ebitda)
+
+    def test_summary_keeps_reported_balance_and_cash_flow_for_first_period(self):
+        workbook = Workbook()
+        pnl = workbook.active
+        pnl.title = 'Income Statement'
+        pnl.append(['Metric', '2024'])
+        pnl.append(['Revenue', 1000000])
+        pnl.append(['EBITDA', 200000])
+        balance = workbook.create_sheet('Balance Sheet')
+        balance.append(['Metric', '2024'])
+        balance.append(['Cash and cash equivalents', 100000])
+        balance.append(['Total assets', 500000])
+        balance.append(['Total equity', 300000])
+        cashflow = workbook.create_sheet('Cash Flow Statement')
+        cashflow.append(['Metric', '2024'])
+        cashflow.append(['Net cash from operating activities', 150000])
+        stream = io.BytesIO()
+        workbook.save(stream)
+
+        report = build_report(read_excel_sheets(stream.getvalue(), 'report.xlsx'))
+        summary = {row['Показатель']: row['2024'] for row in report['summary']}
+
+        self.assertEqual(summary['Операционный денежный поток (OCF)'], 150000)
+        self.assertEqual(summary['Денежные средства на конец года'], 100000)
+        self.assertEqual(summary['Всего активы'], 500000)
+
     def test_database_save_uses_filled_reconciliation_sheet(self):
         captured_tables = {}
 

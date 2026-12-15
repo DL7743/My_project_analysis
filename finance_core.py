@@ -453,6 +453,11 @@ def _validation_line(frame: pd.DataFrame, period: str, aliases: tuple[str, ...])
     return None
 
 
+def _reported_value(frame: pd.DataFrame, period: str, aliases: tuple[str, ...]) -> float | None:
+    result = _validation_line(frame, period, aliases)
+    return result[1] if result else None
+
+
 def validate_financial_statements(sheets: dict[str, pd.DataFrame]) -> dict:
     pnl = sheets.get('pnl', pd.DataFrame())
     balance = sheets.get('balance', pd.DataFrame())
@@ -672,19 +677,27 @@ def compute_financial_model(
     for year in pnl_years:
         revenue = get_val(df_opiu, year, ['выручка от реализации'])
         cogs = abs(get_val(df_opiu, year, ['себестоимость реализованной']))
-        gross = revenue - cogs
+        reported_gross = _validation_line(df_opiu, year, ('Валовая прибыль', 'Gross profit'))
+        gross = reported_gross[1] if reported_gross else revenue - cogs
         operating_expenses = abs(get_val(df_opiu, year, ['коммерческие расходы'])) + abs(
             get_val(df_opiu, year, ['административные расходы'])
         )
-        ebitda = gross - operating_expenses
+        reported_ebitda = _validation_line(df_opiu, year, ('EBITDA',))
+        ebitda = reported_ebitda[1] if reported_ebitda else gross - operating_expenses
         depreciation = abs(get_val(df_opiu, year, ['амортизация основных средств']))
-        ebit = ebitda - depreciation
+        reported_ebit = _validation_line(
+            df_opiu,
+            year,
+            ('Операционная прибыль (EBIT)', 'Operating profit (EBIT)'),
+        )
+        ebit = reported_ebit[1] if reported_ebit else ebitda - depreciation
         financial_income = get_val(df_opiu, year, ['процентные доходы'])
         financial_expenses = abs(get_val(df_opiu, year, ['процентные расходы']))
         foreign_exchange = get_val(df_opiu, year, ['курсовые разницы'])
         pretax_income = ebit + financial_income - financial_expenses + foreign_exchange
         tax = round(pretax_income * 0.20, 1) if pretax_income > 0 else 0.0
-        net_income = pretax_income - tax
+        reported_net_income = _validation_line(df_opiu, year, ('Чистая прибыль', 'Net income', 'Net profit'))
+        net_income = reported_net_income[1] if reported_net_income else pretax_income - tax
 
         calculated_values = [
             (['валовая прибыль'], gross),
@@ -760,6 +773,22 @@ def compute_financial_model(
                 'accumulated_depreciation': abs(get_val(df_bal, year, ['накопленная амортизация'])),
                 'retained_earnings': get_val(df_bal, year, ['нераспределенная прибыль']),
             }
+            if year in model:
+                model[year].update({
+                    'ocf': _reported_value(df_dds, year, ('Чистый денежный поток от операционной деятельности', 'Операционный денежный поток (OCF)', 'Net cash from operating activities', 'Operating cash flow')),
+                    'icf': _reported_value(df_dds, year, ('Чистый денежный поток от инвестиционной деятельности', 'Net cash from investing activities', 'Investing cash flow')),
+                    'fcf': _reported_value(df_dds, year, ('Чистый денежный поток от финансовой деятельности', 'Net cash from financing activities', 'Financing cash flow')),
+                    'net_cf': _reported_value(df_dds, year, ('Чистое изменение денежных средств', 'Net change in cash', 'Net cash flow')),
+                    'fcff': _reported_value(df_dds, year, ('Свободный денежный поток фирмы', 'Free cash flow to the firm', 'FCFF')),
+                    'cash_end': _reported_value(df_bal, year, ('Денежные средства', 'Cash and cash equivalents', 'Cash')),
+                    'cur_assets': _reported_value(df_bal, year, ('Итого краткосрочные активы', 'Total current assets', 'Current assets')),
+                    'lt_assets': _reported_value(df_bal, year, ('Итого долгосрочные активы', 'Total non-current assets', 'Non-current assets', 'Long-term assets')),
+                    'tot_assets': _reported_value(df_bal, year, ('Баланс (итого активы)', 'Итого активы', 'Total assets')),
+                    'equity': _reported_value(df_bal, year, ('Итого собственный капитал', 'Total equity')),
+                    'lt_liab': _reported_value(df_bal, year, ('Итого долгосрочные обязательства', 'Total non-current liabilities', 'Long-term liabilities')),
+                    'st_liab': _reported_value(df_bal, year, ('Итого краткосрочные обязательства', 'Total current liabilities', 'Current liabilities')),
+                    'tot_passives': _reported_value(df_bal, year, ('Баланс (итого капитал и обязательства)', 'Итого капитал и обязательства', 'Total equity and liabilities')),
+                })
             continue
 
         previous_year = previous_periods[-1]
@@ -884,6 +913,25 @@ def compute_financial_model(
             'tot_assets': total_assets, 'equity': equity, 'lt_liab': long_term_liabilities,
             'st_liab': short_term_liabilities, 'tot_passives': total_passives,
         })
+        source_metrics = {
+            'ocf': (df_dds, ('Чистый денежный поток от операционной деятельности', 'Операционный денежный поток (OCF)', 'Net cash from operating activities', 'Operating cash flow')),
+            'icf': (df_dds, ('Чистый денежный поток от инвестиционной деятельности', 'Net cash from investing activities', 'Investing cash flow')),
+            'fcf': (df_dds, ('Чистый денежный поток от финансовой деятельности', 'Net cash from financing activities', 'Financing cash flow')),
+            'net_cf': (df_dds, ('Чистое изменение денежных средств', 'Net change in cash', 'Net cash flow')),
+            'fcff': (df_dds, ('Свободный денежный поток фирмы', 'Free cash flow to the firm', 'FCFF')),
+            'cash_end': (df_bal, ('Денежные средства', 'Cash and cash equivalents', 'Cash')),
+            'cur_assets': (df_bal, ('Итого краткосрочные активы', 'Total current assets', 'Current assets')),
+            'lt_assets': (df_bal, ('Итого долгосрочные активы', 'Total non-current assets', 'Non-current assets', 'Long-term assets')),
+            'tot_assets': (df_bal, ('Баланс (итого активы)', 'Итого активы', 'Total assets')),
+            'equity': (df_bal, ('Итого собственный капитал', 'Total equity')),
+            'lt_liab': (df_bal, ('Итого долгосрочные обязательства', 'Total non-current liabilities', 'Long-term liabilities')),
+            'st_liab': (df_bal, ('Итого краткосрочные обязательства', 'Total current liabilities', 'Current liabilities')),
+            'tot_passives': (df_bal, ('Баланс (итого капитал и обязательства)', 'Итого капитал и обязательства', 'Total equity and liabilities')),
+        }
+        for key, (frame, aliases) in source_metrics.items():
+            reported_value = _reported_value(frame, year, aliases)
+            if reported_value is not None:
+                metrics[key] = reported_value
         period_states[period_frequency] = {
             'cash': cash_end,
             'accumulated_depreciation': accumulated_depreciation,

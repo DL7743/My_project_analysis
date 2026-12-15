@@ -1,4 +1,5 @@
 import io
+import math
 import re
 import unicodedata
 from xml.sax.saxutils import escape
@@ -15,6 +16,8 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import LongTable, PageBreak, Paragraph, SimpleDocTemplate, Spacer
 
+from api.export_language import export_labels
+from api.export_translation import translate_export_content
 from pathlib import Path
 
 
@@ -23,7 +26,11 @@ FONT_REGULAR = Path(__file__).resolve().parents[1] / 'assets' / 'fonts' / 'NotoS
 
 
 class PdfRequest(BaseModel):
-    report: dict
+    report: dict = Field(default_factory=dict)
+    module: str = Field(default='reporting', max_length=40)
+    language: str = Field(default='ru', pattern='^(ru|en)$')
+    module_title: str = Field(default='', max_length=120)
+    module_data: dict = Field(default_factory=dict)
     ai_answer: str = Field(default='', max_length=100000)
     source_name: str = Field(default='Финансовый отчёт', max_length=255)
 
@@ -31,8 +38,17 @@ class PdfRequest(BaseModel):
 def _format_value(value) -> str:
     if value is None:
         return ''
+    if isinstance(value, bool):
+        return str(value)
     if isinstance(value, (int, float)):
-        return f'{value:,.0f}'.replace(',', ' ')
+        if not math.isfinite(value):
+            return '—'
+        if round(value, 2) == 0:
+            value = 0
+        integer, fraction = f'{value:,.2f}'.split('.')
+        fraction = fraction.rstrip('0')
+        formatted_integer = integer.replace(',', ' ')
+        return f'{formatted_integer},{fraction}' if fraction else formatted_integer
     return str(value)
 
 
@@ -54,8 +70,21 @@ def _ascii_filename(source_name: str) -> str:
 
 @router.post('/api/pdf/')
 def create_pdf(request: PdfRequest):
-    if not request.report:
-        raise HTTPException(status_code=400, detail='Отчёт пуст.')
+    if not request.report and not request.module_data:
+        raise HTTPException(status_code=400, detail='Нет данных для PDF-отчёта.')
+    module_title = request.module_title or ('Financial report' if request.language == 'en' else 'Финансовый отчёт')
+    report = request.report
+    module_data = request.module_data
+    ai_answer = request.ai_answer
+    if request.language == 'en':
+        module_title, report, module_data, ai_answer = translate_export_content(
+            module_title,
+            report,
+            module_data,
+            ai_answer,
+            request.language,
+        )
+    labels = export_labels(request.language)
     try:
         pdfmetrics.registerFont(TTFont('NotoSans', str(FONT_REGULAR)))
     except Exception as error:
@@ -81,9 +110,9 @@ def create_pdf(request: PdfRequest):
         alignment=TA_LEFT,
         textColor=colors.HexColor('#173d35'),
     )
-    company = request.report.get('company_name')
+    company = report.get('company_name')
     if not company:
-        company = request.source_name
+        company = labels['company_fallback']
     heading_style = ParagraphStyle(
         'PdfHeading',
         parent=styles['Heading2'],
@@ -111,13 +140,13 @@ def create_pdf(request: PdfRequest):
     )
 
     story = [
-        Paragraph('Финансовый отчёт', title_style),
+        Paragraph(_paragraph_text(module_title), title_style),
         Spacer(1, 3 * mm),
         Paragraph(_paragraph_text(company), heading_style),
         Spacer(1, 3 * mm),
     ]
 
-    periods = [period.get('label', '') for period in request.report.get('periods', [])]
+    periods = [period.get('label', '') for period in report.get('periods', [])]
 
     def add_table(title: str, columns: list, rows: list[dict]) -> None:
         if not rows:
@@ -153,26 +182,66 @@ def create_pdf(request: PdfRequest):
         ])
         story.extend([table, Spacer(1, 5 * mm)])
 
-    summary = request.report.get('summary', [])
+    summary = report.get('summary', [])
     if summary:
+        metric_column = 'Metric' if request.language == 'en' else 'Показатель'
+        summary_rows = [
+            {
+                metric_column: row.get(metric_column, row.get('Показатель', row.get('Metric'))),
+                **{period: row.get(period) for period in periods},
+            }
+            for row in summary
+        ]
         add_table(
-            'Сводные показатели',
-            ['Показатель', *periods],
-            summary,
+            labels['summary_heading'],
+            [metric_column, *periods],
+            summary_rows,
         )
 
-    for table_name, table in request.report.get('tables', {}).items():
+    for table_name, table in report.get('tables', {}).items():
         add_table(
-            table.get('title') or table_name,
+            f"{labels['source_sheet']}: {table.get('title') or table_name}",
             table.get('columns', []),
             table.get('rows', []),
         )
 
-    if request.ai_answer.strip():
+    assumptions = module_data.get('assumptions', {})
+    if assumptions:
+        add_table(
+            labels['assumptions_heading'],
+            [labels['parameter'], labels['value']],
+            [{labels['parameter']: key, labels['value']: value} for key, value in assumptions.items()],
+        )
+
+    metrics = module_data.get('metrics', {})
+    if metrics:
+        add_table(
+            labels['results_heading'],
+            [labels['metric'], labels['value']],
+            [{labels['metric']: key, labels['value']: value} for key, value in metrics.items()],
+        )
+
+    assessment = module_data.get('assessment', '').strip()
+    if assessment:
+        story.append(Paragraph(labels['assessment'], heading_style))
+        story.append(Spacer(1, 2 * mm))
+        for block in assessment.split('\n'):
+            if block.strip():
+                story.append(Paragraph(_paragraph_text(block), body_style))
+                story.append(Spacer(1, 1 * mm))
+
+    for table in module_data.get('tables', []):
+        add_table(
+            table.get('title', 'Таблица'),
+            table.get('columns', []),
+            table.get('rows', []),
+        )
+
+    if ai_answer.strip():
         story.append(PageBreak())
-        story.append(Paragraph('Анализ Gemini', heading_style))
+        story.append(Paragraph(labels['ai_analysis'], heading_style))
         story.append(Spacer(1, 3 * mm))
-        for block in request.ai_answer.strip().split('\n'):
+        for block in ai_answer.strip().split('\n'):
             text = block.strip()
             if text:
                 story.append(Paragraph(_paragraph_text(text), body_style))
@@ -184,7 +253,7 @@ def create_pdf(request: PdfRequest):
         raise HTTPException(status_code=500, detail='Не удалось сформировать PDF-документ.') from error
 
     buffer.seek(0)
-    filename = f'{_ascii_filename(request.source_name)}-report.pdf'
+    filename = f'{_ascii_filename(request.source_name)}-{_ascii_filename(module_title)}.pdf'
     return StreamingResponse(
         buffer,
         media_type='application/pdf',
