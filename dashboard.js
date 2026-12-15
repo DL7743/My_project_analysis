@@ -49,6 +49,12 @@ const moduleTitles = {
   valuation: 'Оценка компании',
   investment: 'Оценка инвестиций',
 };
+const moduleExportLabels = {
+  reporting: 'отчётность',
+  model: 'финансовую модель',
+  valuation: 'оценку компании',
+  investment: 'оценку инвестиций',
+};
 const moduleTitlesEn = {
   reporting: 'Financial-reporting',
   model: 'Financial-model',
@@ -711,8 +717,8 @@ document.querySelector('#question-input').addEventListener('keydown', (event) =>
   if (event.key === 'Enter') document.querySelector('#ask-button').click();
 });
 document.querySelector('#save-button').addEventListener('click', saveToDatabase);
-document.querySelector('#print-trigger').addEventListener('click', (event) => downloadPdf('reporting', event.currentTarget));
-document.querySelector('#excel-trigger').addEventListener('click', (event) => downloadExcel('reporting', event.currentTarget));
+document.querySelector('#print-trigger').addEventListener('click', (event) => downloadPdf(activeModule, event.currentTarget));
+document.querySelector('#excel-trigger').addEventListener('click', (event) => downloadExcel(activeModule, event.currentTarget));
 
 document.querySelectorAll('[data-ai-generate]').forEach((button) => {
   button.addEventListener('click', () => askAi('', button.dataset.aiGenerate, button));
@@ -732,13 +738,6 @@ document.querySelectorAll('[data-ai-question]').forEach((input) => {
     }
   });
 });
-document.querySelectorAll('[data-pdf-module]').forEach((button) => {
-  button.addEventListener('click', () => downloadPdf(button.dataset.pdfModule, button));
-});
-document.querySelectorAll('[data-excel-module]').forEach((button) => {
-  button.addEventListener('click', () => downloadExcel(button.dataset.excelModule, button));
-});
-
 let activeModule = 'reporting';
 
 function setActiveModule(moduleName) {
@@ -753,8 +752,15 @@ function setActiveModule(moduleName) {
   document.querySelector('#valuation-module').hidden = moduleName !== 'valuation';
   document.querySelector('#investment-module').hidden = moduleName !== 'investment';
   document.querySelector('.page-heading').hidden = moduleName !== 'reporting';
-  document.querySelector('#print-trigger').hidden = moduleName !== 'reporting' || !currentReport;
-  document.querySelector('#excel-trigger').hidden = moduleName !== 'reporting' || !currentReport;
+  const canExport = moduleName !== 'reporting' || !!currentReport;
+  const pdfButton = document.querySelector('#print-trigger');
+  const excelButton = document.querySelector('#excel-trigger');
+  pdfButton.hidden = !canExport;
+  excelButton.hidden = !canExport;
+  pdfButton.setAttribute('aria-label', `Скачать ${moduleExportLabels[moduleName]} в PDF`);
+  pdfButton.title = `Скачать ${moduleExportLabels[moduleName]} в PDF`;
+  excelButton.setAttribute('aria-label', `Скачать ${moduleExportLabels[moduleName]} в Excel`);
+  excelButton.title = `Скачать ${moduleExportLabels[moduleName]} в Excel`;
 
   const headings = {
     reporting: ['ФИНАНСОВЫЙ ОБЗОР', 'Отчётность'],

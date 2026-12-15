@@ -42,6 +42,24 @@ def build_analysis_prompt(module: str, report: dict, module_context: dict, quest
     return f'{instruction}\n\nДанные (JSON):\n{data}'
 
 
+def gemini_error_detail(error: Exception) -> str:
+    error_code = getattr(error, 'code', None)
+    error_status = getattr(error, 'status', None)
+    error_type = type(error).__name__
+
+    if error_code in (401, 403) or error_status in ('UNAUTHENTICATED', 'PERMISSION_DENIED'):
+        return 'Gemini отклонил API-ключ или доступ проекта. Проверьте GEMINI_API_KEY, состояние проекта и биллинг.'
+    if error_code == 404 or error_status == 'NOT_FOUND':
+        return 'Модель Gemini не найдена. Проверьте GEMINI_MODEL в настройках Vercel.'
+    if error_code == 429 or error_status == 'RESOURCE_EXHAUSTED':
+        return 'Превышена квота Gemini API. Проверьте лимиты и биллинг проекта Google AI.'
+    if error_code in (500, 502, 503, 504) or error_status in (
+        'INTERNAL', 'UNAVAILABLE', 'DEADLINE_EXCEEDED'
+    ) or error_type == 'ServerError':
+        return 'Gemini временно вернул серверную ошибку. Повторите запрос позже и проверьте Vercel Runtime Logs.'
+    return f'Gemini не ответил ({error_type}). Проверьте Vercel Runtime Logs.'
+
+
 @router.post('/api/ai/')
 def analyze_with_ai(request: AnalysisRequest):
     api_key = os.getenv('GEMINI_API_KEY', '').strip()
@@ -77,12 +95,4 @@ def analyze_with_ai(request: AnalysisRequest):
             error_code,
             error_status,
         )
-        if error_code in (401, 403) or error_status in ('UNAUTHENTICATED', 'PERMISSION_DENIED'):
-            detail = 'Gemini отклонил API-ключ или у него нет доступа. Проверьте GEMINI_API_KEY.'
-        elif error_code == 404 or error_status == 'NOT_FOUND':
-            detail = 'Модель Gemini не найдена. Проверьте GEMINI_MODEL; рекомендуем gemini-3.5-flash-lite.'
-        elif error_code == 429 or error_status == 'RESOURCE_EXHAUSTED':
-            detail = 'Превышен лимит Gemini API. Проверьте квоту и биллинг проекта Google AI.'
-        else:
-            detail = f'Gemini не ответил ({type(error).__name__}). Проверьте ключ, модель и Runtime Logs.'
-        raise HTTPException(status_code=502, detail=detail) from error
+        raise HTTPException(status_code=502, detail=gemini_error_detail(error)) from error

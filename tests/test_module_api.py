@@ -6,7 +6,7 @@ from unittest.mock import patch
 from fastapi import HTTPException
 from openpyxl import load_workbook
 
-from api.ai import AnalysisRequest, build_analysis_prompt
+from api.ai import AnalysisRequest, build_analysis_prompt, gemini_error_detail
 from api.excel import ExcelRequest, create_excel
 from api.export_translation import apply_export_translations
 from api.pdf import PdfRequest, _format_value, create_pdf
@@ -32,6 +32,17 @@ class ModuleApiTests(unittest.TestCase):
         self.assertIn('equity_value', prompt)
         self.assertIn('Какие главные риски оценки?', prompt)
         self.assertIn('Отвечай по-русски', prompt)
+
+    def test_gemini_server_error_suggests_retry_and_runtime_logs(self):
+        class FakeServerError(Exception):
+            code = 500
+            status = 'INTERNAL'
+
+        detail = gemini_error_detail(FakeServerError())
+
+        self.assertIn('временно', detail)
+        self.assertIn('Повторите', detail)
+        self.assertIn('Vercel Runtime Logs', detail)
 
     def test_module_pdf_can_be_created_without_excel_report(self):
         async def render_pdf():
