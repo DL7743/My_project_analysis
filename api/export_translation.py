@@ -163,22 +163,25 @@ def translate_export_content(
     ai_answer: str,
     language: str,
 ) -> tuple[str, dict, dict, str]:
-    if language == 'ru':
-        return module_title, report, module_data, ai_answer
-    if language != 'en':
+    if language not in {'en', 'ru'}:
         raise HTTPException(status_code=422, detail='Неподдерживаемый язык экспорта.')
+
+    texts = collect_export_texts(module_title, report, module_data, ai_answer)
+    if language == 'ru':
+        texts = [text for text in texts if re.search(r'[a-z]', text)]
+    if not texts:
+        return module_title, report, module_data, ai_answer
 
     api_key = os.getenv('GEMINI_API_KEY', '').strip()
     if not api_key:
+        language_name = 'английском' if language == 'en' else 'русском'
         raise HTTPException(
             status_code=503,
-            detail='Для экспорта на английском добавьте GEMINI_API_KEY в переменные окружения сервера.',
+            detail=f'Для экспорта на {language_name} языке добавьте GEMINI_API_KEY в переменные окружения сервера.',
         )
 
-    texts = collect_export_texts(module_title, report, module_data, ai_answer)
     translations = {}
-    if not texts:
-        return module_title, report, module_data, ai_answer
+    target_language = 'English' if language == 'en' else 'Russian'
 
     try:
         from google import genai
@@ -187,9 +190,10 @@ def translate_export_content(
         for start in range(0, len(texts), 80):
             batch = texts[start:start + 80]
             prompt = (
-                'Translate every string in this JSON array from Russian to English. '
+                f'Translate every string in this JSON array into {target_language}. '
+                'The source may contain Russian, English, or mixed-language text. '
                 'Return only a JSON array of translated strings in exactly the same order and length. '
-                'Preserve names, abbreviations, accounting meaning, figures, and period identifiers. '
+                'Preserve company and personal names, standard financial abbreviations, figures, and period identifiers. '
                 'Do not add explanations or markdown.\n\n'
                 f'{json.dumps(batch, ensure_ascii=False)}'
             )

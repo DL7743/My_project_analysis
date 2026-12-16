@@ -1,5 +1,9 @@
 import asyncio
 from io import BytesIO
+import json
+import os
+import sys
+from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -8,19 +12,62 @@ from openpyxl import load_workbook
 
 from api.ai import AnalysisRequest, build_analysis_prompt, gemini_error_detail
 from api.excel import ExcelRequest, create_excel
-from api.export_translation import apply_export_translations
+from api.export_translation import apply_export_translations, translate_export_content
 from api.pdf import PdfRequest, _format_value, create_pdf
 from api.presentation import PresentationRequest, create_presentation
 
 
 class ModuleApiTests(unittest.TestCase):
+    def test_russian_export_translates_english_table_labels(self):
+        class FakeModels:
+            def generate_content(self, model, contents, config):
+                batch = json.loads(contents.rsplit('\n\n', 1)[-1])
+                return SimpleNamespace(text=json.dumps([f'RU {value}' for value in batch]))
+
+        client = SimpleNamespace(models=FakeModels())
+        fake_google = ModuleType('google')
+        fake_google.genai = SimpleNamespace(Client=lambda api_key: client)
+        report = {
+            'tables': {
+                'cashflow': {
+                    'title': 'Cash flow',
+                    'columns': ['Статья', '2025'],
+                    'rows': [{'Статья': 'Operating income', '2025': 100}],
+                },
+            },
+        }
+
+        with patch.dict(os.environ, {'GEMINI_API_KEY': 'test-key'}), patch.dict(sys.modules, {'google': fake_google}):
+            _, translated_report, _, _ = translate_export_content(
+                'Финансовая отчётность', report, {}, '', 'ru',
+            )
+
+        translated_table = translated_report['tables']['cashflow']
+        self.assertEqual(translated_table['title'], 'RU Cash flow')
+        self.assertEqual(translated_table['columns'], ['Статья', '2025'])
+        self.assertEqual(translated_table['rows'][0]['Статья'], 'RU Operating income')
+
+    def test_russian_only_content_does_not_require_translation_api(self):
+        report = {'summary': [{'Показатель': 'Выручка'}]}
+        result = translate_export_content('Отчётность', report, {}, '', 'ru')
+        self.assertEqual(result[1], report)
+
     def test_presentation_pdf_is_generated_for_selected_modules(self):
         async def render_presentation():
             response = create_presentation(PresentationRequest(
                 report={'company_name': 'ТОО Тест', 'periods': [{'label': '2025'}]},
                 selected_modules=['reporting', 'investment'],
                 module_data={
-                    'reporting': {'metrics': {'Выручка': 1000}, 'assessment': 'Рост выручки.'},
+                    'reporting': {
+                        'metrics': {'Выручка': 1000},
+                        'assessment': 'Рост выручки.',
+                        'cvp_chart': {
+                            'max_revenue': 1500,
+                            'variable_cost_ratio': 0.4,
+                            'fixed_costs': 300,
+                            'cash_fixed_costs': 250,
+                        },
+                    },
                     'investment': {'metrics': {'NPV': 1200, 'IRR, %': 18}},
                 },
             ))

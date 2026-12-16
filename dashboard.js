@@ -56,13 +56,18 @@ const ratioLabels = [
 ];
 let currentReport = null;
 let currentFile = null;
+let currentModelReport = null;
+let currentModelFile = null;
+let currentBudgetPlanFileName = '';
 let activeView = 'pnl';
 let dynamicViews = {};
 let activeFrequency = null;
 let uploadTargetModule = 'reporting';
 let cvpClassifications = {};
 let lineMappings = {};
+let modelLineMappings = {};
 let treasuryEntries = [];
+let treasuryFileName = '';
 const moduleResults = { model: {}, valuation: {}, investment: {}, budget: {}, treasury: {} };
 const moduleTitles = {
   reporting: 'Финансовая отчётность',
@@ -88,6 +93,13 @@ const moduleTitlesEn = {
   budget: 'Budgeting',
   treasury: 'Treasury',
 };
+
+function moduleSourceName(moduleName) {
+  const source = moduleName === 'model'
+    ? currentModelFile?.name
+    : moduleName === 'treasury' ? treasuryFileName : currentFile?.name;
+  return source?.replace(/\.[^.]+$/, '') || 'financial-report';
+}
 
 const elements = {
   notice: document.querySelector('#notice'),
@@ -328,6 +340,103 @@ function periodColumn(frame, periodKey) {
   }) || null;
 }
 
+function calculateCvpData(report, periodKey) {
+  const pnl = report?.tables?.pnl;
+  const valueColumn = periodColumn(pnl, periodKey);
+  if (!pnl || !valueColumn) return { pnl, valueColumn, rows: [], classified: [] };
+
+  const labelColumn = pnl.columns[0];
+  const rows = (pnl.rows || []).map((row, index) => {
+    const value = Number(row[valueColumn]);
+    return { row, index, label: String(row[labelColumn] ?? '').trim(), value };
+  }).filter((item) => {
+    if (!item.label || !Number.isFinite(item.value) || item.value === 0) return false;
+    if (/выручк|доход|прибыл|марж|рентабельн|revenue|income|profit|margin|ebitda|\bebit\b/i.test(item.label)) {
+      return false;
+    }
+    return item.value < 0 || /расход|затрат|себестоим|expense|cost|depreciation/i.test(item.label);
+  });
+  const classified = rows.filter(({ index }) => cvpClassifications[index]);
+  const fixedCosts = classified
+    .filter(({ index }) => cvpClassifications[index] === 'fixed')
+    .reduce((sum, item) => sum + Math.abs(item.value), 0);
+  const variableCosts = classified
+    .filter(({ index }) => cvpClassifications[index] === 'variable')
+    .reduce((sum, item) => sum + Math.abs(item.value), 0);
+  const fixedDepreciation = classified
+    .filter(({ index, label }) => cvpClassifications[index] === 'fixed' && /амортизац|depreciation|\bd&a\b/i.test(label))
+    .reduce((sum, item) => sum + Math.abs(item.value), 0);
+  const cashFixedCosts = Math.max(0, fixedCosts - fixedDepreciation);
+  const revenue = report.model?.[periodKey]?.rev;
+  const contribution = Number.isFinite(revenue) ? revenue - variableCosts : null;
+  const contributionMargin = contribution !== null && revenue ? contribution / revenue : null;
+  const breakEven = contributionMargin > 0 ? fixedCosts / contributionMargin : null;
+  const cashBreakEven = contributionMargin > 0 ? cashFixedCosts / contributionMargin : null;
+  const marginOfSafety = breakEven !== null && revenue ? (revenue - breakEven) / revenue : null;
+  const ebit = report.model?.[periodKey]?.ebit;
+  const dol = Number.isFinite(ebit) && ebit !== 0 && contribution !== null ? contribution / ebit : null;
+  const chartMaxRevenue = Math.max(
+    Number.isFinite(revenue) ? Math.max(revenue, 0) : 0,
+    Number.isFinite(breakEven) ? breakEven : 0,
+    Number.isFinite(cashBreakEven) ? cashBreakEven : 0,
+    1,
+  ) * 1.15;
+  return {
+    pnl,
+    valueColumn,
+    rows,
+    classified,
+    fixedCosts,
+    variableCosts,
+    fixedDepreciation,
+    cashFixedCosts,
+    contribution,
+    breakEven,
+    cashBreakEven,
+    marginOfSafety,
+    dol,
+    revenue,
+    variableCostRatio: Number.isFinite(revenue) && revenue > 0 ? variableCosts / revenue : null,
+    chartMaxRevenue,
+  };
+}
+
+function renderCvpChart(cvp) {
+  const chart = document.querySelector('#cvp-chart');
+  const available = cvp?.classified?.length
+    && Number.isFinite(cvp.variableCostRatio)
+    && cvp.variableCostRatio >= 0
+    && cvp.variableCostRatio < 1;
+  chart.hidden = !available;
+  if (!available || !window.Plotly) {
+    chart.hidden = true;
+    return;
+  }
+
+  const x = [0, cvp.chartMaxRevenue];
+  const variableCostAtMax = cvp.variableCostRatio * cvp.chartMaxRevenue;
+  const traces = [
+    { name: 'Выручка', x, y: x, type: 'scatter', mode: 'lines', line: { color: '#173d35', width: 3 } },
+    { name: 'Общие затраты (с амортизацией)', x, y: [cvp.fixedCosts, cvp.fixedCosts + variableCostAtMax], type: 'scatter', mode: 'lines', line: { color: '#e8784d', width: 2 } },
+    { name: 'Денежные затраты', x, y: [cvp.cashFixedCosts, cvp.cashFixedCosts + variableCostAtMax], type: 'scatter', mode: 'lines', line: { color: '#3987a0', width: 2, dash: 'dash' } },
+  ];
+  if (Number.isFinite(cvp.breakEven)) {
+    traces.push({ name: 'Бухгалтерская точка', x: [cvp.breakEven], y: [cvp.breakEven], type: 'scatter', mode: 'markers', marker: { size: 10, color: '#e8784d' } });
+  }
+  if (Number.isFinite(cvp.cashBreakEven)) {
+    traces.push({ name: 'Денежная точка', x: [cvp.cashBreakEven], y: [cvp.cashBreakEven], type: 'scatter', mode: 'markers', marker: { size: 10, color: '#3987a0' } });
+  }
+  window.Plotly.react(chart, traces, {
+    margin: { t: 18, r: 18, b: 55, l: 68 },
+    paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)',
+    font: { family: 'DM Sans, sans-serif', color: '#66756e', size: 11 },
+    xaxis: { title: 'Выручка', rangemode: 'tozero', gridcolor: '#edf0ec', zerolinecolor: '#dce2dc' },
+    yaxis: { title: 'Выручка и затраты', rangemode: 'tozero', gridcolor: '#edf0ec', zerolinecolor: '#dce2dc' },
+    legend: { orientation: 'h', y: -0.22 },
+    hoverlabel: { bgcolor: '#173d35', font: { color: '#fff' } },
+  }, { responsive: true, displayModeBar: false });
+}
+
 function renderFinancialAnalysis() {
   const section = document.querySelector('#financial-analysis');
   const visible = Boolean(currentReport && activeView === 'summary');
@@ -350,27 +459,15 @@ function renderFinancialAnalysis() {
 
   const classification = document.querySelector('#cost-classification');
   const results = document.querySelector('#cvp-results');
-  const pnl = currentReport.tables?.pnl;
-  const valueColumn = periodColumn(pnl, periodKey);
-  if (!pnl || !valueColumn) {
+  const cvp = calculateCvpData(currentReport, periodKey);
+  if (!cvp.pnl || !cvp.valueColumn) {
     classification.textContent = 'Для выбранного периода нет распознанной таблицы ОПиУ.';
     results.replaceChildren(makeAnalysisCard('Расчёт недоступен', 'Нет данных'));
+    renderCvpChart(null);
     return;
   }
 
-  const labelColumn = pnl.columns[0];
-  const rows = (pnl.rows || []).map((row, index) => {
-    const value = Number(row[valueColumn]);
-    return { row, index, label: String(row[labelColumn] ?? '').trim(), value };
-  }).filter((item) => {
-    if (!item.label || !Number.isFinite(item.value) || item.value === 0) return false;
-    if (/выручк|доход|прибыл|марж|рентабельн|revenue|income|profit|margin|ebitda|\bebit\b/i.test(item.label)) {
-      return false;
-    }
-    return item.value < 0 || /расход|затрат|себестоим|expense|cost|depreciation/i.test(item.label);
-  });
-
-  classification.replaceChildren(...rows.map(({ label, index, value }) => {
+  classification.replaceChildren(...cvp.rows.map(({ label, index, value }) => {
     const item = document.createElement('label');
     item.className = 'cost-classification-row';
     const name = document.createElement('span');
@@ -392,38 +489,23 @@ function renderFinancialAnalysis() {
     return item;
   }));
 
-  const classified = rows.filter(({ index }) => cvpClassifications[index]);
-  if (!classified.length) {
+  if (!cvp.classified.length) {
     results.replaceChildren(makeAnalysisCard('Точка безубыточности', 'Назначьте статьи расходов'));
+    renderCvpChart(null);
     return;
   }
 
-  const fixedCosts = classified
-    .filter(({ index }) => cvpClassifications[index] === 'fixed')
-    .reduce((sum, item) => sum + Math.abs(item.value), 0);
-  const variableCosts = classified
-    .filter(({ index }) => cvpClassifications[index] === 'variable')
-    .reduce((sum, item) => sum + Math.abs(item.value), 0);
-  const revenue = currentReport.model?.[periodKey]?.rev;
-  const contribution = Number.isFinite(revenue) ? revenue - variableCosts : null;
-  const contributionMargin = contribution !== null && revenue ? contribution / revenue : null;
-  const breakEven = contributionMargin > 0 ? fixedCosts / contributionMargin : null;
-  const marginOfSafety = breakEven !== null && revenue
-    ? (revenue - breakEven) / revenue
-    : null;
-  const ebit = currentReport.model?.[periodKey]?.ebit;
-  const dol = Number.isFinite(ebit) && ebit !== 0 && contribution !== null
-    ? contribution / ebit
-    : null;
   const asPercent = (value) => value === null ? 'Нет данных' : `${ratioFormat.format(value * 100)}%`;
   results.replaceChildren(
-    makeAnalysisCard('Постоянные расходы', currency(fixedCosts)),
-    makeAnalysisCard('Переменные расходы', currency(variableCosts)),
-    makeAnalysisCard('Маржинальный доход', contribution === null ? 'Нет данных' : currency(contribution)),
-    makeAnalysisCard('Точка безубыточности', breakEven === null ? 'Нет данных' : currency(breakEven)),
-    makeAnalysisCard('Запас прочности', asPercent(marginOfSafety)),
-    makeAnalysisCard('Операционный рычаг', dol === null ? 'Нет данных' : ratioFormat.format(dol)),
+    makeAnalysisCard('Постоянные расходы', currency(cvp.fixedCosts)),
+    makeAnalysisCard('Переменные расходы', currency(cvp.variableCosts)),
+    makeAnalysisCard('Маржинальный доход', cvp.contribution === null ? 'Нет данных' : currency(cvp.contribution)),
+    makeAnalysisCard('Бухгалтерская точка безубыточности (EBIT = 0)', cvp.breakEven === null ? 'Нет данных' : currency(cvp.breakEven), 'Включает амортизацию в постоянных расходах.'),
+    makeAnalysisCard('Денежная точка безубыточности (Cash BEP)', cvp.cashBreakEven === null ? 'Нет данных' : currency(cvp.cashBreakEven), `Из постоянных расходов вычтена амортизация: ${currency(cvp.fixedDepreciation)}.`),
+    makeAnalysisCard('Запас прочности', asPercent(cvp.marginOfSafety)),
+    makeAnalysisCard('Операционный рычаг', cvp.dol === null ? 'Нет данных' : ratioFormat.format(cvp.dol)),
   );
+  renderCvpChart(cvp);
 }
 
 function tableData(config) {
@@ -585,7 +667,7 @@ async function downloadPdf(moduleName = activeModule, button = document.querySel
   const language = await chooseExportLanguage();
   if (!language) return;
   const originalLabel = button.textContent;
-  const sourceName = currentFile?.name.replace(/\.[^.]+$/, '') || 'financial-report';
+  const sourceName = moduleSourceName(moduleName);
   const exportedTitle = language === 'en' ? moduleTitlesEn[moduleName] : moduleTitles[moduleName];
   const filename = `${sourceName}-${exportedTitle}.pdf`.replace(/[^\p{L}\p{N}_.-]+/gu, '-');
   button.disabled = true;
@@ -672,14 +754,58 @@ async function downloadPresentation(button = document.querySelector('#presentati
     for (const moduleName of selection.modules) {
       recalculateModule(moduleName);
       if (moduleName === 'reporting' && currentReport) {
+        const cvp = calculateCvpData(currentReport, document.querySelector('#period-select').value);
+        const metricLabels = {
+          rev: 'Выручка', cogs: 'Себестоимость', gross: 'Валовая прибыль', ebitda: 'EBITDA',
+          da: 'Амортизация', ebit: 'Операционная прибыль (EBIT)', net_inc: 'Чистая прибыль',
+          ocf: 'Операционный денежный поток (OCF)', icf: 'Инвестиционный денежный поток (ICF)',
+          fcf: 'Финансовый денежный поток', net_cf: 'Чистое изменение денежных средств',
+          fcff: 'Свободный денежный поток (FCFF)', cash_end: 'Денежные средства на конец периода',
+          cur_assets: 'Оборотные активы', lt_assets: 'Внеоборотные активы', tot_assets: 'Итого активы',
+          equity: 'Собственный капитал', lt_liab: 'Долгосрочные обязательства',
+          st_liab: 'Краткосрочные обязательства', tot_passives: 'Итого капитал и обязательства',
+        };
+        const reportingMetrics = Object.fromEntries(Object.entries(currentMetrics()).map(([key, value]) => [
+          metricLabels[key] || key,
+          value,
+        ]));
+        const reportingTables = currentReport.summary?.length
+          ? [{ title: 'Показатели отчётности', columns: ['Показатель', ...activePeriods().map((period) => period.label)], rows: currentReport.summary }]
+          : [];
+        if (cvp.classified.length) {
+          reportingMetrics['Бухгалтерская точка безубыточности (EBIT = 0)'] = cvp.breakEven;
+          reportingMetrics['Денежная точка безубыточности'] = cvp.cashBreakEven;
+          reportingTables.push({
+            title: 'Точки безубыточности (CVP)',
+            columns: ['Показатель', 'Описание', 'Выручка безубыточности'],
+            rows: [
+              {
+                Показатель: 'Бухгалтерская (операционная) точка безубыточности (по ОПиУ)',
+                Описание: 'Учитывает все постоянные расходы, включая амортизацию; порог операционной прибыли EBIT = 0.',
+                'Выручка безубыточности': cvp.breakEven,
+              },
+              {
+                Показатель: 'Денежная точка безубыточности',
+                Описание: 'Из постоянных расходов вычитается включенная в них амортизация, так как она не требует денежных выплат. Показывает минимальную выручку для покрытия денежных расходов и снижения риска кассового разрыва.',
+                'Выручка безубыточности': cvp.cashBreakEven,
+              },
+            ],
+          });
+        }
         moduleData.reporting = {
-          metrics: currentMetrics(),
+          metrics: reportingMetrics,
           assessment: document.querySelector('#ai-answer').hidden
             ? 'Финансовая отчётность загружена и доступна в отчёте.'
             : document.querySelector('#ai-answer').textContent,
-          tables: currentReport.summary?.length
-            ? [{ title: 'Показатели отчётности', columns: ['Показатель', ...activePeriods().map((period) => period.label)], rows: currentReport.summary }]
-            : [],
+          tables: reportingTables,
+          ...(cvp.classified.length && cvp.variableCostRatio !== null ? {
+            cvp_chart: {
+              max_revenue: cvp.chartMaxRevenue,
+              variable_cost_ratio: cvp.variableCostRatio,
+              fixed_costs: cvp.fixedCosts,
+              cash_fixed_costs: cvp.cashFixedCosts,
+            },
+          } : {}),
         };
       } else if (moduleName !== 'reporting') {
         moduleData[moduleName] = moduleResults[moduleName] || {};
@@ -729,7 +855,7 @@ async function downloadExcel(moduleName = activeModule, button = document.queryS
   const language = await chooseExportLanguage();
   if (!language) return;
   const originalLabel = button.textContent;
-  const sourceName = currentFile?.name.replace(/\.[^.]+$/, '') || 'financial-report';
+  const sourceName = moduleSourceName(moduleName);
   const exportedTitle = language === 'en' ? moduleTitlesEn[moduleName] : moduleTitles[moduleName];
   const filename = `${sourceName}-${exportedTitle}.xlsx`.replace(/[^\p{L}\p{N}_.-]+/gu, '-');
   button.disabled = true;
@@ -852,7 +978,7 @@ async function loadFromDatabase() {
   }
 }
 
-async function chooseLineMapping(file) {
+async function chooseLineMapping(file, mappings = lineMappings) {
   const form = new FormData();
   form.append('file', file);
   form.append('mapping', '{}');
@@ -891,7 +1017,7 @@ async function chooseLineMapping(file) {
       option.textContent = text;
       select.append(option);
     }
-    if (lineMappings[label]) select.value = lineMappings[label];
+    if (mappings[label]) select.value = mappings[label];
     row.append(name, select);
     list.append(row);
   }
@@ -901,8 +1027,8 @@ async function chooseLineMapping(file) {
     dialog.addEventListener('close', () => {
       if (dialog.returnValue === 'confirm') {
         list.querySelectorAll('select[data-source-label]').forEach((select) => {
-          if (select.value) lineMappings[select.dataset.sourceLabel] = select.value;
-          else delete lineMappings[select.dataset.sourceLabel];
+          if (select.value) mappings[select.dataset.sourceLabel] = select.value;
+          else delete mappings[select.dataset.sourceLabel];
         });
       }
       resolve(dialog.returnValue === 'confirm');
@@ -912,21 +1038,72 @@ async function chooseLineMapping(file) {
 
 async function analyzeFile(file) {
   if (!file) return;
-  currentFile = file;
-  cvpClassifications = {};
-  lineMappings = {};
-  showNotice('Читаю книгу и пересчитываю финансовую модель…');
+  const targetModule = uploadTargetModule;
+  if (targetModule === 'reporting') {
+    cvpClassifications = {};
+    lineMappings = {};
+  } else if (targetModule === 'model') {
+    modelLineMappings = {};
+  }
+  const mappings = targetModule === 'model' ? modelLineMappings : lineMappings;
+  showNotice('Читаю книгу Excel…');
   const form = new FormData();
   form.append('file', file);
   try {
-    const shouldMap = Object.keys(lineMappings).length === 0;
-    if (shouldMap) await chooseLineMapping(file);
-    form.append('mapping', JSON.stringify(lineMappings));
+    if (['reporting', 'model'].includes(targetModule) && Object.keys(mappings).length === 0) {
+      await chooseLineMapping(file, mappings);
+    }
+    form.append('mapping', JSON.stringify(['reporting', 'model'].includes(targetModule) ? mappings : {}));
     const report = await responseJson(await fetch('/api/analyze/', { method: 'POST', body: form }));
-    displayReport(report, file.name);
-    if (uploadTargetModule === 'model') {
+    if (targetModule === 'reporting') {
+      currentFile = file;
+      displayReport(report, file.name);
+    } else if (targetModule === 'model') {
+      currentModelFile = file;
+      currentModelReport = report;
       document.querySelector('#model-source-label').textContent = `База модели: ${file.name}`;
       setActiveModule('model');
+      runFinancialModel();
+      showNotice(`Файл ${file.name} загружен отдельно в финансовую модель.`);
+    } else if (targetModule === 'treasury') {
+      const importedEntries = extractTreasuryEntries(report);
+      if (!importedEntries.length) {
+        throw new Error('В книге не найдены движения с датой, суммой и направлением. Проверьте заголовки столбцов.');
+      }
+      treasuryEntries = [
+        ...treasuryEntries.filter((entry) => entry.source !== 'excel'),
+        ...importedEntries.map((entry) => ({ ...entry, source: 'excel' })),
+      ];
+      treasuryFileName = file.name;
+      document.querySelector('#treasury-source-label').textContent = `${file.name}: загружено движений ${importedEntries.length}`;
+      persistTreasury();
+      runTreasury();
+      setActiveModule('treasury');
+      showNotice(`В казначейство загружено движений: ${importedEntries.length}.`);
+    } else if (targetModule === 'budget') {
+      const importedPlan = extractBudgetPlan(report);
+      const budgetInputs = {
+        revenue: '#budget-plan-revenue',
+        ebitda: '#budget-plan-ebitda',
+        net_income: '#budget-plan-net-income',
+        fcff: '#budget-plan-fcff',
+      };
+      const importedMetrics = Object.entries(importedPlan);
+      if (!importedMetrics.length) {
+        throw new Error('В файле не найдены показатели плана: выручка, EBITDA, чистая прибыль или FCFF.');
+      }
+      importedMetrics.forEach(([metric, value]) => {
+        document.querySelector(budgetInputs[metric]).value = Math.round(value);
+      });
+      currentBudgetPlanFileName = file.name;
+      document.querySelector('#budget-source-label').textContent = `План загружен из файла ${file.name}.`;
+      setActiveModule('budget');
+      runBudget();
+      showNotice(`Из файла бюджета загружено показателей: ${importedMetrics.length}.`);
+    }
+    if (targetModule !== 'reporting') {
+      setConnection(true, 'Файл обработан');
+      return;
     }
     const validation = report.validation || {};
     const coverageLines = (validation.period_coverage || [])
@@ -958,6 +1135,108 @@ async function analyzeFile(file) {
   } catch (error) {
     showNotice(error.message, true);
   }
+}
+
+function extractTreasuryEntries(report) {
+  const entries = [];
+  const normalize = (value) => String(value ?? '').toLocaleLowerCase('ru-RU').replace(/[ё]/g, 'е').trim();
+  const numberValue = (value) => {
+    if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+    const parsed = Number(String(value ?? '').replace(/\s/g, '').replace(',', '.').replace(/[^\d.-]/g, ''));
+    return Number.isFinite(parsed) ? parsed : null;
+  };
+  const dateValue = (value) => {
+    const text = String(value ?? '').trim();
+    const isoDate = text.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (isoDate) return `${isoDate[1]}-${isoDate[2]}-${isoDate[3]}`;
+    const match = text.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})/);
+    if (match) return `${match[3]}-${match[2].padStart(2, '0')}-${match[1].padStart(2, '0')}`;
+    const date = new Date(text);
+    return Number.isNaN(date.getTime()) ? '' : `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(date.getUTCDate()).padStart(2, '0')}`;
+  };
+  for (const table of Object.values(report.tables || {})) {
+    const columns = table.columns || [];
+    const findColumn = (pattern) => columns.find((column) => pattern.test(normalize(column)));
+    const dateColumn = findColumn(/дата|date/);
+    const nameColumn = findColumn(/назнач|контрагент|описан|платеж|получател|поставщик|наименован|purpose|counterparty|description/);
+    const typeColumn = findColumn(/тип|вид|направлен|type|direction/);
+    const amountColumn = findColumn(/сумм|amount|сумма платежа/);
+    const inflowColumn = findColumn(/поступлен|приход|зачислен|inflow|income|receipt/);
+    const outflowColumn = findColumn(/выплат|расход|списан|outflow|expense|payment/);
+    if (!dateColumn || (!amountColumn && !inflowColumn && !outflowColumn)) continue;
+
+    for (const row of table.rows || []) {
+      const date = dateValue(row[dateColumn]);
+      if (!date) continue;
+      const name = String((nameColumn && row[nameColumn]) || 'Движение из Excel').trim();
+      const typeText = normalize(typeColumn && row[typeColumn]);
+      const statusText = normalize(row[findColumn(/статус|status/) || '']);
+      const status = /выполн|оплачен|исполн|paid|complete/.test(statusText)
+        ? 'paid'
+        : /подтверж|согласован|confirmed/.test(statusText) ? 'confirmed' : 'planned';
+      const addEntry = (amount, type) => {
+        if (amount === null || amount === 0) return;
+        entries.push({ date, name, amount: Math.abs(amount), type, status });
+      };
+      const inflow = inflowColumn ? numberValue(row[inflowColumn]) : null;
+      const outflow = outflowColumn ? numberValue(row[outflowColumn]) : null;
+      if (inflowColumn || outflowColumn) {
+        addEntry(inflow, 'inflow');
+        addEntry(outflow, 'outflow');
+      } else {
+        const amount = numberValue(row[amountColumn]);
+        if (amount !== null) {
+          const direction = /выплат|расход|списан|outflow|expense|payment/.test(typeText)
+            || amount < 0 ? 'outflow' : 'inflow';
+          addEntry(amount, direction);
+        }
+      }
+    }
+  }
+  return entries;
+}
+
+function extractBudgetPlan(report) {
+  const plan = {};
+  const metrics = [
+    ['revenue', 'rev', /выручк|revenue|sales/],
+    ['ebitda', 'ebitda', /ebitda/],
+    ['net_income', 'net_inc', /чист.{0,12}прибыл|net income|net profit/],
+    ['fcff', 'fcff', /fcff|свободн.{0,20}денежн.{0,12}поток|free cash flow to firm/],
+  ];
+  const numberValue = (value) => {
+    if (value === null || value === undefined || value === '') return null;
+    if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+    const parsed = Number(String(value).replace(/\s/g, '').replace(',', '.').replace(/[^\d.-]/g, ''));
+    return Number.isFinite(parsed) ? parsed : null;
+  };
+  const modelPeriods = Object.values(report.model || {});
+  const latestModel = modelPeriods.at(-1) || {};
+  for (const [planKey, modelKey] of metrics) {
+    const value = numberValue(latestModel[modelKey]);
+    if (value !== null) plan[planKey] = value;
+  }
+
+  for (const table of Object.values(report.tables || {})) {
+    const columns = table.columns || [];
+    if (columns.length < 2) continue;
+    const labelColumn = columns[0];
+    const valueColumns = columns.slice(1).reverse();
+    for (const row of table.rows || []) {
+      const label = String(row[labelColumn] ?? '').toLocaleLowerCase('ru-RU').replace(/[ё]/g, 'е');
+      for (const [planKey, , pattern] of metrics) {
+        if (plan[planKey] !== undefined || !pattern.test(label)) continue;
+        for (const column of valueColumns) {
+          const value = numberValue(row[column]);
+          if (value !== null) {
+            plan[planKey] = value;
+            break;
+          }
+        }
+      }
+    }
+  }
+  return plan;
 }
 
 function moduleContext(moduleName) {
@@ -993,7 +1272,7 @@ async function askAi(question = '', moduleName = 'reporting', button = null) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         module: moduleName,
-        report: currentReport || {},
+        report: (moduleName === 'model' ? currentModelReport || currentReport : currentReport) || {},
         module_context: moduleContext(moduleName),
         question,
       }),
@@ -1034,7 +1313,7 @@ async function saveToDatabase() {
 }
 
 document.querySelector('#upload-trigger').addEventListener('click', () => {
-  uploadTargetModule = 'reporting';
+  uploadTargetModule = ['reporting', 'model', 'treasury', 'budget'].includes(activeModule) ? activeModule : 'reporting';
   elements.fileInput.click();
 });
 document.querySelector('#empty-upload').addEventListener('click', () => {
@@ -1043,6 +1322,14 @@ document.querySelector('#empty-upload').addEventListener('click', () => {
 });
 document.querySelector('#model-import').addEventListener('click', () => {
   uploadTargetModule = 'model';
+  elements.fileInput.click();
+});
+document.querySelector('#treasury-import-file').addEventListener('click', () => {
+  uploadTargetModule = 'treasury';
+  elements.fileInput.click();
+});
+document.querySelector('#budget-import-file').addEventListener('click', () => {
+  uploadTargetModule = 'budget';
   elements.fileInput.click();
 });
 elements.fileInput.addEventListener('change', (event) => {
@@ -1127,9 +1414,21 @@ function setActiveModule(moduleName) {
   const presentationButton = document.querySelector('#presentation-trigger');
   const pdfButton = document.querySelector('#print-trigger');
   const excelButton = document.querySelector('#excel-trigger');
-  presentationButton.hidden = moduleName === 'reporting' && !currentReport;
-  pdfButton.hidden = !canExport;
-  excelButton.hidden = !canExport;
+  const uploadButton = document.querySelector('#upload-trigger');
+  const uploadLabels = {
+    reporting: 'Загрузить отчётность',
+    model: 'Загрузить файл модели',
+    treasury: 'Загрузить движение денег',
+    budget: 'Загрузить бюджетный файл',
+  };
+  uploadButton.hidden = !uploadLabels[moduleName];
+  uploadButton.textContent = uploadLabels[moduleName] || 'Загрузить Excel';
+  presentationButton.hidden = false;
+  pdfButton.hidden = false;
+  excelButton.hidden = false;
+  presentationButton.disabled = !canExport;
+  pdfButton.disabled = !canExport;
+  excelButton.disabled = !canExport;
   pdfButton.setAttribute('aria-label', `Скачать ${moduleExportLabels[moduleName]} в PDF`);
   pdfButton.title = `Скачать ${moduleExportLabels[moduleName]} в PDF`;
   excelButton.setAttribute('aria-label', `Скачать ${moduleExportLabels[moduleName]} в Excel`);
@@ -1164,9 +1463,9 @@ document.querySelector('.module-navigation').addEventListener('click', (event) =
   if (button) setActiveModule(button.dataset.module);
 });
 
-function sourceBaseValue(key, fallback) {
-  if (!currentReport?.model) return fallback;
-  const values = Object.values(currentReport.model);
+function sourceBaseValue(key, fallback, report = currentReport) {
+  if (!report?.model) return fallback;
+  const values = Object.values(report.model);
   const value = Number(values.at(-1)?.[key]);
   return Number.isFinite(value) ? value : fallback;
 }
@@ -1211,6 +1510,7 @@ window.addEventListener('resize', () => {
 });
 
 function runFinancialModel() {
+  const modelReport = currentModelReport || currentReport;
   const growthInput = Number(document.querySelector('#model-growth').value) / 100;
   const marginInput = Number(document.querySelector('#model-ebitda-margin').value) / 100;
   const taxInput = Number(document.querySelector('#model-tax-rate').value) / 100;
@@ -1218,7 +1518,7 @@ function runFinancialModel() {
   const nwcInput = Number(document.querySelector('#model-nwc').value) / 100;
   const scenario = document.querySelector('#model-scenario').value;
   const scenarioFactor = scenario === 'optimistic' ? 1.12 : scenario === 'pessimistic' ? 0.88 : 1;
-  let revenue = sourceBaseValue('rev', 1000000);
+  let revenue = sourceBaseValue('rev', 1000000, modelReport);
   const margin = marginInput * scenarioFactor;
   const growth = growthInput * (scenario === 'optimistic' ? 1.15 : scenario === 'pessimistic' ? 0.75 : 1);
   const forecasts = [];
@@ -1253,13 +1553,13 @@ function runFinancialModel() {
 
   const scenarioName = { base: 'базовом', optimistic: 'оптимистичном', pessimistic: 'пессимистичном' }[scenario];
   const finalForecast = forecasts.at(-1);
-  const sourceDescription = currentReport?.model
-    ? 'База взята из последнего периода загруженного отчёта.'
+  const sourceDescription = modelReport?.model
+    ? `База взята из последнего периода ${currentModelReport ? 'файла финансовой модели' : 'загруженной отчётности'}.`
     : 'Используется демонстрационная база выручки 1 000 000, так как отчёт не загружен.';
   const assessment = `${sourceDescription} В ${scenarioName} сценарии выручка растёт на ${(growth * 100).toFixed(1)}% в год при марже EBITDA ${(margin * 100).toFixed(1)}%; к третьему году выручка составляет ${currency(finalForecast.revenue)}, а FCFF — ${currency(finalForecast.fcff)}. FCFF рассчитан упрощённо: EBITDA после налога минус CAPEX и прирост оборотного капитала; амортизация, долг, баланс и налоговый щит не моделируются.`;
   document.querySelector('#model-assessment').textContent = assessment;
-  document.querySelector('#model-source-label').textContent = currentReport?.model
-    ? `База модели: ${currentFile?.name || 'загруженный отчёт'}`
+  document.querySelector('#model-source-label').textContent = modelReport?.model
+    ? `База модели: ${currentModelFile?.name || currentFile?.name || 'загруженный отчёт'}`
     : 'Исходные значения: демонстрационные';
   moduleResults.model = {
     assumptions: {
@@ -1271,7 +1571,7 @@ function runFinancialModel() {
       Сценарий: scenarioName,
     },
     metrics: {
-      'Выручка, база': sourceBaseValue('rev', 1000000),
+      'Выручка, база': sourceBaseValue('rev', 1000000, modelReport),
       'Выручка, 3-й год': finalForecast.revenue,
       'EBITDA, 3-й год': finalForecast.ebitda,
       'Чистая прибыль, 3-й год': finalForecast.net_income,
@@ -1483,6 +1783,7 @@ function importBudgetPlanFromModel() {
   document.querySelector('#budget-plan-ebitda').value = Math.round(forecast.ebitda);
   document.querySelector('#budget-plan-net-income').value = Math.round(forecast.net_income);
   document.querySelector('#budget-plan-fcff').value = Math.round(forecast.fcff);
+  currentBudgetPlanFileName = '';
   document.querySelector('#budget-source-label').textContent = 'План подставлен из первого прогнозного года финансовой модели.';
 }
 
@@ -1520,7 +1821,9 @@ function runBudget() {
   document.querySelector('#budget-fact-source').textContent = data.factPeriod
     ? `Отчётность: ${data.factPeriod}`
     : 'Отчёт не загружен';
-  document.querySelector('#budget-plan-source').textContent = moduleResults.model.forecasts?.length
+  document.querySelector('#budget-plan-source').textContent = currentBudgetPlanFileName
+    ? `Файл: ${currentBudgetPlanFileName}`
+    : moduleResults.model.forecasts?.length
     ? 'Финмодель: 1-й прогнозный год'
     : 'План введён вручную';
 
