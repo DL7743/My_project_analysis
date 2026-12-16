@@ -13,10 +13,45 @@ from finance_core import (
     get_periods,
     read_excel_sheets,
     validate_financial_statements,
+    apply_line_mapping,
+    calculate_plan_fact,
 )
 
 
 class FinanceCoreTests(unittest.TestCase):
+    def test_plan_fact_calculates_absolute_and_percent_variance(self):
+        rows = calculate_plan_fact(
+            {'revenue': 1200, 'ebitda': 240, 'net_income': 120, 'fcff': 90},
+            {'revenue': 1100, 'ebitda': 260, 'net_income': 100, 'fcff': None},
+        )
+
+        self.assertEqual(rows['revenue']['absolute'], -100)
+        self.assertAlmostEqual(rows['revenue']['percent'], -100 / 1200)
+        self.assertEqual(rows['ebitda']['absolute'], 20)
+        self.assertEqual(rows['net_income']['absolute'], -20)
+        self.assertIsNone(rows['fcff']['absolute'])
+
+    def test_user_line_mapping_is_applied_before_calculation(self):
+        sheets = {
+            'pnl': pd.DataFrame([
+                ['Продажи всего', 1000],
+                ['Закупочная цена', -600],
+                ['Net result', 400],
+            ], columns=['Metric', '2024']),
+        }
+
+        mapped = apply_line_mapping(sheets, {
+            'Продажи всего': 'revenue',
+            'Закупочная цена': 'cogs',
+            'Net result': 'net_income',
+        })
+
+        report = build_report(mapped)
+
+        self.assertEqual(report['model']['2024']['rev'], 1000)
+        self.assertEqual(report['model']['2024']['cogs'], 600)
+        self.assertEqual(report['model']['2024']['net_inc'], 400)
+
     def test_full_date_headers_align_annual_and_quarterly_periods(self):
         annual = pd.DataFrame(columns=['Account', '31.12.2022 (base)', '31.12.2023', '31.12.2024'])
         quarterly = pd.DataFrame(columns=[
@@ -84,6 +119,56 @@ class FinanceCoreTests(unittest.TestCase):
         report = build_report(read_excel_sheets(stream.getvalue(), 'report.xlsx'))
 
         self.assertEqual(report['company_name'], 'ТОО Альфа')
+
+    def test_report_includes_financial_ratios_and_marks_undefined_values(self):
+        sheets = {
+            'pnl': pd.DataFrame([
+                ['Revenue', 1000], ['Cost of goods sold', -600], ['Gross profit', 400],
+                ['EBITDA', 200], ['Net income', 100],
+            ], columns=['Metric', '2024']),
+            'balance': pd.DataFrame([
+                ['Cash and cash equivalents', 100], ['Total current assets', 300],
+                ['Total current liabilities', 150], ['Total assets', 600],
+                ['Total equity', 300],
+            ], columns=['Metric', '2024']),
+        }
+
+        ratios = build_report(sheets)['financial_ratios']['2024']
+
+        self.assertAlmostEqual(ratios['gross_margin'], 0.4)
+        self.assertAlmostEqual(ratios['ebitda_margin'], 0.2)
+        self.assertAlmostEqual(ratios['net_margin'], 0.1)
+        self.assertAlmostEqual(ratios['current_ratio'], 2.0)
+        self.assertAlmostEqual(ratios['cash_ratio'], 2 / 3)
+        self.assertAlmostEqual(ratios['equity_ratio'], 0.5)
+        self.assertIsNone(ratios['quick_ratio'])
+
+    def test_report_calculates_average_balance_and_debt_ratios(self):
+        sheets = {
+            'pnl': pd.DataFrame([
+                ['Revenue', 1000, 1200], ['Cost of goods sold', -600, -720],
+                ['Gross profit', 400, 480], ['EBITDA', 200, 240],
+                ['Operating profit (EBIT)', 150, 180], ['Interest expense', -25, -30],
+                ['Net income', 100, 120],
+            ], columns=['Metric', '2023', '2024']),
+            'balance': pd.DataFrame([
+                ['Cash and cash equivalents', 50, 60], ['Total current assets', 300, 360],
+                ['Total current liabilities', 150, 180], ['Accounts receivable', 100, 120],
+                ['Inventories', 40, 50], ['Accounts payable', 80, 90],
+                ['Total assets', 600, 720], ['Total equity', 300, 360],
+                ['Long-term loans', 100, 120], ['Short-term loans', 50, 60],
+            ], columns=['Metric', '2023', '2024']),
+        }
+
+        ratios = build_report(sheets)['financial_ratios']['2024']
+
+        self.assertAlmostEqual(ratios['roe'], 120 / 330)
+        self.assertAlmostEqual(ratios['roa'], 120 / 660)
+        self.assertAlmostEqual(ratios['net_debt_to_ebitda'], 0.5)
+        self.assertAlmostEqual(ratios['interest_coverage'], 6.0)
+        self.assertAlmostEqual(ratios['dso'], 110 / 1200 * 365)
+        self.assertAlmostEqual(ratios['dio'], 45 / 720 * 365)
+        self.assertAlmostEqual(ratios['dpo'], 85 / 720 * 365)
 
     def test_company_name_is_extracted_from_financial_statement_title(self):
         workbook = Workbook()
@@ -366,7 +451,10 @@ class FinanceCoreTests(unittest.TestCase):
 
         self.assertEqual(captured_tables['kpi_bridge'].iloc[0]['Metric'], 'Net income')
         self.assertEqual(captured_tables['kpi_bridge'].iloc[0]['2024'], 7)
-        metadata_call = connection.execute.call_args_list[-1]
+        metadata_call = next(
+            call for call in connection.execute.call_args_list
+            if 'INSERT INTO report_metadata' in str(call.args[0])
+        )
         self.assertIn('INSERT INTO report_metadata', str(metadata_call.args[0]))
         self.assertEqual(metadata_call.args[1]['company_name'], 'ТОО «Алатау ПромСнаб»')
 

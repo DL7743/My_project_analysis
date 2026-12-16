@@ -1,4 +1,6 @@
-from fastapi import APIRouter, File, HTTPException, UploadFile
+import json
+
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
 from api_common import report_from_excel
 
@@ -7,7 +9,7 @@ router = APIRouter()
 
 
 @router.post('/api/analyze/')
-async def analyze(file: UploadFile = File(...)):
+async def analyze(file: UploadFile = File(...), mapping: str = Form(default='{}')):
     if not file.filename or not file.filename.lower().endswith(('.xlsx', '.xlsm', '.xls')):
         raise HTTPException(status_code=415, detail='Поддерживаются файлы Excel .xlsx, .xlsm и .xls.')
 
@@ -18,7 +20,10 @@ async def analyze(file: UploadFile = File(...)):
         raise HTTPException(status_code=413, detail='Размер файла превышает лимит 4 МБ.')
 
     try:
-        report, _ = report_from_excel(file_bytes, file.filename)
+        parsed_mapping = json.loads(mapping)
+        if not isinstance(parsed_mapping, dict):
+            raise ValueError('Маппинг должен быть объектом JSON.')
+        report, _ = report_from_excel(file_bytes, file.filename, parsed_mapping)
         return report
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error

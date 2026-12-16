@@ -30,36 +30,63 @@ const viewConfig = {
 };
 
 const numberFormat = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 });
+const ratioFormat = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 });
 const currency = (value) => {
   const numericValue = Number(value);
   return value === null || value === undefined || value === '' || !Number.isFinite(numericValue)
     ? '—'
     : numberFormat.format(numericValue);
 };
+const ratioLabels = [
+  ['Валовая маржа', 'gross_margin', 'percent'],
+  ['Маржа EBITDA', 'ebitda_margin', 'percent'],
+  ['Чистая маржа', 'net_margin', 'percent'],
+  ['Текущая ликвидность', 'current_ratio', 'multiple'],
+  ['Быстрая ликвидность', 'quick_ratio', 'multiple'],
+  ['Абсолютная ликвидность', 'cash_ratio', 'multiple'],
+  ['Автономия', 'equity_ratio', 'percent'],
+  ['ROE', 'roe', 'percent'],
+  ['ROA', 'roa', 'percent'],
+  ['Чистый долг / EBITDA', 'net_debt_to_ebitda', 'multiple'],
+  ['Покрытие процентов', 'interest_coverage', 'multiple'],
+  ['DSO', 'dso', 'days'],
+  ['DIO', 'dio', 'days'],
+  ['DPO', 'dpo', 'days'],
+  ['Финансовый цикл', 'cash_conversion_cycle', 'days'],
+];
 let currentReport = null;
 let currentFile = null;
 let activeView = 'pnl';
 let dynamicViews = {};
 let activeFrequency = null;
 let uploadTargetModule = 'reporting';
-const moduleResults = { model: {}, valuation: {}, investment: {} };
+let cvpClassifications = {};
+let lineMappings = {};
+let treasuryEntries = [];
+const moduleResults = { model: {}, valuation: {}, investment: {}, budget: {}, treasury: {} };
 const moduleTitles = {
   reporting: 'Финансовая отчётность',
   model: 'Финансовая модель',
-  valuation: 'Оценка компании',
+  valuation: 'Оценка стоимости компании',
   investment: 'Оценка инвестиций',
+  budget: 'Бюджетирование',
+  treasury: 'Казначейство',
 };
 const moduleExportLabels = {
   reporting: 'отчётность',
   model: 'финансовую модель',
-  valuation: 'оценку компании',
+  valuation: 'оценку стоимости компании',
   investment: 'оценку инвестиций',
+  budget: 'бюджетирование',
+  treasury: 'казначейство',
 };
 const moduleTitlesEn = {
   reporting: 'Financial-reporting',
   model: 'Financial-model',
   valuation: 'Company-valuation',
   investment: 'Investment-analysis',
+  budget: 'Budgeting',
+  treasury: 'Treasury',
 };
 
 const elements = {
@@ -178,6 +205,9 @@ function updatePeriodSelect(periods) {
 
 function displayReport(report, sourceName) {
   currentReport = report;
+  if (report.line_mapping && typeof report.line_mapping === 'object') {
+    lineMappings = { ...report.line_mapping };
+  }
   configureReport(report);
   elements.emptyState.hidden = true;
   elements.dashboard.hidden = false;
@@ -217,6 +247,185 @@ function renderMetrics(config) {
   }));
 }
 
+function formattedTableValue(value, label) {
+  if (typeof value !== 'number') return value ?? '';
+  if (/%|маржа|margin|рентабельность|темп/i.test(label)) {
+    const percentage = Math.abs(value) <= 1 ? value * 100 : value;
+    return `${ratioFormat.format(percentage)}%`;
+  }
+  return numberFormat.format(value);
+}
+
+function makeAnalysisCard(label, value, note = '') {
+  const card = document.createElement('article');
+  card.className = 'forecast-card';
+  const name = document.createElement('span');
+  name.textContent = label;
+  const amount = document.createElement('strong');
+  amount.textContent = value;
+  card.append(name, amount);
+  if (note) {
+    const detail = document.createElement('em');
+    detail.textContent = note;
+    card.append(detail);
+  }
+  return card;
+}
+
+function periodColumn(frame, periodKey) {
+  if (!frame?.columns?.length) return null;
+  const year = periodKey.slice(0, 4);
+  const suffix = periodKey.slice(4);
+  const columns = frame.columns.map((column) => String(column));
+  const dates = (text) => {
+    const iso = text.match(/(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+    if (iso) return { year: Number(iso[1]), month: Number(iso[2]), day: Number(iso[3]) };
+    const local = text.match(/(\d{1,2})[./-](\d{1,2})[./-](\d{4})/);
+    return local
+      ? { year: Number(local[3]), month: Number(local[2]), day: Number(local[1]) }
+      : null;
+  };
+  const quarterFor = (text, date) => {
+    const match = text.match(/(?:\bq\s*([1-4])\b|\bкв(?:артал)?\.?\s*([1-4])\b|\b([1-4])\s*кв(?:артал)?\.?\b)/i);
+    if (match) return Number(match[1] || match[2] || match[3]);
+    return date && date.day >= 28 && [3, 6, 9, 12].includes(date.month)
+      ? date.month / 3
+      : null;
+  };
+
+  return columns.find((column) => {
+    const text = column.toLowerCase();
+    if (!text.includes(year)) return false;
+    const date = dates(text);
+    if (suffix.startsWith('-Q')) {
+      return quarterFor(text, date) === Number(suffix.slice(2));
+    }
+    if (suffix.startsWith('-')) {
+      const month = Number(suffix.slice(1));
+      if (date && date.year === Number(year)) return date.month === month;
+      if (new RegExp(`${year}[-/.]0?${month}(?:\\D|$)`).test(text)) return true;
+      if (new RegExp(`\\b0?${month}[-/.]${year}\\b`).test(text)) return true;
+      const monthNames = [
+        ['jan', 'january', 'янв', 'январ'], ['feb', 'february', 'фев'],
+        ['mar', 'march', 'мар'], ['apr', 'april', 'апр'], ['may', 'май'],
+        ['jun', 'june', 'июн'], ['jul', 'july', 'июл'], ['aug', 'august', 'авг'],
+        ['sep', 'sept', 'september', 'сен'], ['oct', 'october', 'окт'],
+        ['nov', 'november', 'ноя'], ['dec', 'december', 'дек'],
+      ];
+      return monthNames[month - 1].some((name) => text.includes(name));
+    }
+    if (/\bq\s*[1-4]\b|кв(?:артал)?\.?\s*[1-4]/i.test(text)) return false;
+    if (/\d{4}[-/.]\d{1,2}(?:[-/.]\d{1,2})?/.test(text)) return false;
+    if (date) {
+      if (date.year !== Number(year) || date.month !== 12 || date.day < 28) return false;
+      return !columns.some((peer) => {
+        const peerText = peer.toLowerCase();
+        const peerDate = dates(peerText);
+        return peerText.includes(year) && quarterFor(peerText, peerDate) !== null;
+      });
+    }
+    return new RegExp(`^\\s*${year}(?:\\s*г\\.?)?\\s*$`, 'i').test(text);
+  }) || null;
+}
+
+function renderFinancialAnalysis() {
+  const section = document.querySelector('#financial-analysis');
+  const visible = Boolean(currentReport && activeView === 'summary');
+  section.hidden = !visible;
+  if (!visible) return;
+
+  const periodKey = document.querySelector('#period-select').value;
+  const ratios = currentReport.financial_ratios?.[periodKey] || {};
+  document.querySelector('#financial-ratios').replaceChildren(...ratioLabels.map(([label, key, kind]) => {
+    const value = ratios[key];
+    const formatted = value === null || value === undefined
+      ? 'Нет данных'
+      : kind === 'percent'
+        ? `${ratioFormat.format(value * 100)}%`
+        : kind === 'days'
+          ? `${ratioFormat.format(value)} дн.`
+        : ratioFormat.format(value);
+    return makeAnalysisCard(label, formatted);
+  }));
+
+  const classification = document.querySelector('#cost-classification');
+  const results = document.querySelector('#cvp-results');
+  const pnl = currentReport.tables?.pnl;
+  const valueColumn = periodColumn(pnl, periodKey);
+  if (!pnl || !valueColumn) {
+    classification.textContent = 'Для выбранного периода нет распознанной таблицы ОПиУ.';
+    results.replaceChildren(makeAnalysisCard('Расчёт недоступен', 'Нет данных'));
+    return;
+  }
+
+  const labelColumn = pnl.columns[0];
+  const rows = (pnl.rows || []).map((row, index) => {
+    const value = Number(row[valueColumn]);
+    return { row, index, label: String(row[labelColumn] ?? '').trim(), value };
+  }).filter((item) => {
+    if (!item.label || !Number.isFinite(item.value) || item.value === 0) return false;
+    if (/выручк|доход|прибыл|марж|рентабельн|revenue|income|profit|margin|ebitda|\bebit\b/i.test(item.label)) {
+      return false;
+    }
+    return item.value < 0 || /расход|затрат|себестоим|expense|cost|depreciation/i.test(item.label);
+  });
+
+  classification.replaceChildren(...rows.map(({ label, index, value }) => {
+    const item = document.createElement('label');
+    item.className = 'cost-classification-row';
+    const name = document.createElement('span');
+    name.textContent = label;
+    const amount = document.createElement('small');
+    amount.textContent = currency(value);
+    const select = document.createElement('select');
+    select.dataset.costRowIndex = String(index);
+    for (const [optionValue, optionLabel] of [
+      ['', 'Не учитывать'], ['variable', 'Переменные'], ['fixed', 'Постоянные'],
+    ]) {
+      const option = document.createElement('option');
+      option.value = optionValue;
+      option.textContent = optionLabel;
+      select.append(option);
+    }
+    select.value = cvpClassifications[index] || '';
+    item.append(name, amount, select);
+    return item;
+  }));
+
+  const classified = rows.filter(({ index }) => cvpClassifications[index]);
+  if (!classified.length) {
+    results.replaceChildren(makeAnalysisCard('Точка безубыточности', 'Назначьте статьи расходов'));
+    return;
+  }
+
+  const fixedCosts = classified
+    .filter(({ index }) => cvpClassifications[index] === 'fixed')
+    .reduce((sum, item) => sum + Math.abs(item.value), 0);
+  const variableCosts = classified
+    .filter(({ index }) => cvpClassifications[index] === 'variable')
+    .reduce((sum, item) => sum + Math.abs(item.value), 0);
+  const revenue = currentReport.model?.[periodKey]?.rev;
+  const contribution = Number.isFinite(revenue) ? revenue - variableCosts : null;
+  const contributionMargin = contribution !== null && revenue ? contribution / revenue : null;
+  const breakEven = contributionMargin > 0 ? fixedCosts / contributionMargin : null;
+  const marginOfSafety = breakEven !== null && revenue
+    ? (revenue - breakEven) / revenue
+    : null;
+  const ebit = currentReport.model?.[periodKey]?.ebit;
+  const dol = Number.isFinite(ebit) && ebit !== 0 && contribution !== null
+    ? contribution / ebit
+    : null;
+  const asPercent = (value) => value === null ? 'Нет данных' : `${ratioFormat.format(value * 100)}%`;
+  results.replaceChildren(
+    makeAnalysisCard('Постоянные расходы', currency(fixedCosts)),
+    makeAnalysisCard('Переменные расходы', currency(variableCosts)),
+    makeAnalysisCard('Маржинальный доход', contribution === null ? 'Нет данных' : currency(contribution)),
+    makeAnalysisCard('Точка безубыточности', breakEven === null ? 'Нет данных' : currency(breakEven)),
+    makeAnalysisCard('Запас прочности', asPercent(marginOfSafety)),
+    makeAnalysisCard('Операционный рычаг', dol === null ? 'Нет данных' : ratioFormat.format(dol)),
+  );
+}
+
 function tableData(config) {
   if (config.table === 'summary') {
     return {
@@ -245,7 +454,7 @@ function renderTable(config) {
     for (const column of data.columns || []) {
       const cell = document.createElement('td');
       const value = row[column];
-      cell.textContent = typeof value === 'number' ? numberFormat.format(value) : (value ?? '');
+      cell.textContent = formattedTableValue(value, row[data.columns[0]] || '');
       tableRow.append(cell);
     }
     body.append(tableRow);
@@ -277,7 +486,7 @@ function appendPrintTable(container, title, columns, rows) {
     for (const column of columns) {
       const cell = document.createElement('td');
       const value = row[column];
-      cell.textContent = typeof value === 'number' ? numberFormat.format(value) : (value ?? '');
+      cell.textContent = formattedTableValue(value, row[columns[0]] || '');
       tableRow.append(cell);
     }
     body.append(tableRow);
@@ -426,6 +635,92 @@ async function downloadPdf(moduleName = activeModule, button = document.querySel
   }
 }
 
+async function choosePresentationModules() {
+  const dialog = document.querySelector('#presentation-dialog');
+  dialog.querySelectorAll('[data-presentation-module]').forEach((checkbox) => {
+    checkbox.checked = checkbox.value === activeModule;
+    checkbox.disabled = checkbox.value === 'reporting' && !currentReport;
+  });
+  dialog.showModal();
+  return new Promise((resolve) => {
+    dialog.addEventListener('close', () => {
+      if (dialog.returnValue !== 'confirm') {
+        resolve(null);
+        return;
+      }
+      resolve({
+        modules: [...dialog.querySelectorAll('[data-presentation-module]:checked')].map((checkbox) => checkbox.value),
+        language: document.querySelector('#presentation-language-select').value,
+      });
+    }, { once: true });
+  });
+}
+
+async function downloadPresentation(button = document.querySelector('#presentation-trigger')) {
+  const selection = await choosePresentationModules();
+  if (!selection) return;
+  if (!selection.modules.length) {
+    showNotice('Выберите хотя бы один модуль для презентации.', true);
+    return;
+  }
+
+  const originalLabel = button.textContent;
+  button.disabled = true;
+  button.textContent = 'Готовлю презентацию…';
+  try {
+    const moduleData = {};
+    for (const moduleName of selection.modules) {
+      recalculateModule(moduleName);
+      if (moduleName === 'reporting' && currentReport) {
+        moduleData.reporting = {
+          metrics: currentMetrics(),
+          assessment: document.querySelector('#ai-answer').hidden
+            ? 'Финансовая отчётность загружена и доступна в отчёте.'
+            : document.querySelector('#ai-answer').textContent,
+          tables: currentReport.summary?.length
+            ? [{ title: 'Показатели отчётности', columns: ['Показатель', ...activePeriods().map((period) => period.label)], rows: currentReport.summary }]
+            : [],
+        };
+      } else if (moduleName !== 'reporting') {
+        moduleData[moduleName] = moduleResults[moduleName] || {};
+      }
+    }
+
+    const sourceName = currentFile?.name.replace(/\.[^.]+$/, '') || 'financial-presentation';
+    const response = await fetch('/api/presentation/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        report: currentReport || {},
+        selected_modules: selection.modules,
+        module_data: moduleData,
+        language: selection.language,
+        source_name: sourceName,
+      }),
+    });
+    if (!response.ok) {
+      const body = await response.json();
+      throw new Error(body.detail || 'Не удалось сформировать презентацию.');
+    }
+    const blob = await response.blob();
+    if (!blob.size) throw new Error('PDF-презентация пуста.');
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${sourceName}-presentation.pdf`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showNotice('Презентация сохранена в PDF.');
+  } catch (error) {
+    showNotice(error.message || 'Не удалось сформировать презентацию.', true);
+  } finally {
+    button.disabled = false;
+    button.textContent = originalLabel;
+  }
+}
+
 async function downloadExcel(moduleName = activeModule, button = document.querySelector('#excel-trigger')) {
   if (moduleName === 'reporting' && !currentReport) {
     showNotice('Сначала загрузите отчёт для экспорта в Excel.', true);
@@ -540,6 +835,7 @@ function renderView() {
   document.querySelector('#view-title').textContent = config.title;
   document.querySelector('#ai-section').hidden = activeView !== 'summary';
   renderMetrics(config);
+  renderFinancialAnalysis();
   renderChart(config);
   renderTable(config);
 }
@@ -556,13 +852,76 @@ async function loadFromDatabase() {
   }
 }
 
+async function chooseLineMapping(file) {
+  const form = new FormData();
+  form.append('file', file);
+  form.append('mapping', '{}');
+  const initialReport = await responseJson(await fetch('/api/analyze/', { method: 'POST', body: form }));
+  const candidates = new Map();
+  for (const tableName of ['pnl', 'balance', 'cashflow']) {
+    const table = initialReport.tables?.[tableName];
+    if (!table) continue;
+    for (const row of table.rows || []) {
+      const label = String(row[table.columns[0]] ?? '').trim();
+      if (label) candidates.set(label, tableName);
+    }
+  }
+
+  const dialog = document.querySelector('#line-mapping-dialog');
+  const list = document.querySelector('#line-mapping-list');
+  list.replaceChildren();
+  const options = [
+    ['', 'Не сопоставлять'], ['revenue', 'Выручка'], ['cogs', 'Себестоимость'],
+    ['gross_profit', 'Валовая прибыль'], ['ebitda', 'EBITDA'], ['depreciation', 'Амортизация'],
+    ['ebit', 'Операционная прибыль (EBIT)'], ['net_income', 'Чистая прибыль'],
+    ['cash', 'Деньги'], ['receivables', 'Дебиторская задолженность'], ['inventory', 'Запасы'],
+    ['payables', 'Кредиторская задолженность'], ['equity', 'Собственный капитал'],
+    ['total_assets', 'Итого активы'], ['interest_expense', 'Процентные расходы'],
+  ];
+  for (const [label, tableName] of candidates) {
+    const row = document.createElement('label');
+    row.className = 'line-mapping-row';
+    const name = document.createElement('span');
+    name.textContent = `${tableName.toUpperCase()} · ${label}`;
+    const select = document.createElement('select');
+    select.dataset.sourceLabel = label;
+    for (const [value, text] of options) {
+      const option = document.createElement('option');
+      option.value = value;
+      option.textContent = text;
+      select.append(option);
+    }
+    if (lineMappings[label]) select.value = lineMappings[label];
+    row.append(name, select);
+    list.append(row);
+  }
+
+  dialog.showModal();
+  return new Promise((resolve) => {
+    dialog.addEventListener('close', () => {
+      if (dialog.returnValue === 'confirm') {
+        list.querySelectorAll('select[data-source-label]').forEach((select) => {
+          if (select.value) lineMappings[select.dataset.sourceLabel] = select.value;
+          else delete lineMappings[select.dataset.sourceLabel];
+        });
+      }
+      resolve(dialog.returnValue === 'confirm');
+    }, { once: true });
+  });
+}
+
 async function analyzeFile(file) {
   if (!file) return;
   currentFile = file;
+  cvpClassifications = {};
+  lineMappings = {};
   showNotice('Читаю книгу и пересчитываю финансовую модель…');
   const form = new FormData();
   form.append('file', file);
   try {
+    const shouldMap = Object.keys(lineMappings).length === 0;
+    if (shouldMap) await chooseLineMapping(file);
+    form.append('mapping', JSON.stringify(lineMappings));
     const report = await responseJson(await fetch('/api/analyze/', { method: 'POST', body: form }));
     displayReport(report, file.name);
     if (uploadTargetModule === 'model') {
@@ -659,6 +1018,7 @@ async function saveToDatabase() {
   }
   const form = new FormData();
   form.append('file', currentFile);
+  form.append('mapping', JSON.stringify(lineMappings));
   form.append('admin_password', password);
   form.append('mode', document.querySelector('#save-mode').value);
   const button = document.querySelector('#save-button');
@@ -691,6 +1051,14 @@ elements.fileInput.addEventListener('change', (event) => {
   event.target.value = '';
 });
 document.querySelector('#period-select').addEventListener('change', renderView);
+document.querySelector('#cost-classification').addEventListener('change', (event) => {
+  const select = event.target.closest('select[data-cost-row-index]');
+  if (!select) return;
+  const index = select.dataset.costRowIndex;
+  if (select.value) cvpClassifications[index] = select.value;
+  else delete cvpClassifications[index];
+  renderFinancialAnalysis();
+});
 document.querySelector('#frequency-control').addEventListener('click', (event) => {
   const button = event.target.closest('button[data-frequency]');
   if (!button || button.hidden) return;
@@ -717,6 +1085,7 @@ document.querySelector('#question-input').addEventListener('keydown', (event) =>
   if (event.key === 'Enter') document.querySelector('#ask-button').click();
 });
 document.querySelector('#save-button').addEventListener('click', saveToDatabase);
+document.querySelector('#presentation-trigger').addEventListener('click', (event) => downloadPresentation(event.currentTarget));
 document.querySelector('#print-trigger').addEventListener('click', (event) => downloadPdf(activeModule, event.currentTarget));
 document.querySelector('#excel-trigger').addEventListener('click', (event) => downloadExcel(activeModule, event.currentTarget));
 
@@ -751,10 +1120,14 @@ function setActiveModule(moduleName) {
   document.querySelector('#model-module').hidden = moduleName !== 'model';
   document.querySelector('#valuation-module').hidden = moduleName !== 'valuation';
   document.querySelector('#investment-module').hidden = moduleName !== 'investment';
+  document.querySelector('#budget-module').hidden = moduleName !== 'budget';
+  document.querySelector('#treasury-module').hidden = moduleName !== 'treasury';
   document.querySelector('.page-heading').hidden = moduleName !== 'reporting';
   const canExport = moduleName !== 'reporting' || !!currentReport;
+  const presentationButton = document.querySelector('#presentation-trigger');
   const pdfButton = document.querySelector('#print-trigger');
   const excelButton = document.querySelector('#excel-trigger');
+  presentationButton.hidden = moduleName === 'reporting' && !currentReport;
   pdfButton.hidden = !canExport;
   excelButton.hidden = !canExport;
   pdfButton.setAttribute('aria-label', `Скачать ${moduleExportLabels[moduleName]} в PDF`);
@@ -765,20 +1138,25 @@ function setActiveModule(moduleName) {
   const headings = {
     reporting: ['ФИНАНСОВЫЙ ОБЗОР', 'Отчётность'],
     model: ['ФИНАНСОВОЕ ПРОЕКТИРОВАНИЕ', 'Финансовая модель'],
-    valuation: ['ОЦЕНКА БИЗНЕСА', 'Оценка компании'],
+    valuation: ['ОЦЕНКА СТОИМОСТИ БИЗНЕСА', 'Оценка стоимости компании'],
     investment: ['ИНВЕСТИЦИОННЫЙ АНАЛИЗ', 'Оценка инвестиций'],
+    budget: ['УПРАВЛЕНИЕ БЮДЖЕТОМ', 'Бюджетирование'],
+    treasury: ['УПРАВЛЕНИЕ ЛИКВИДНОСТЬЮ', 'Казначейство'],
   };
   document.querySelector('#view-kicker').textContent = headings[moduleName][0];
   document.querySelector('#view-title').textContent = headings[moduleName][1];
   if (moduleName === 'model') runFinancialModel();
   if (moduleName === 'valuation') runValuation();
   if (moduleName === 'investment') runInvestment();
+  if (moduleName === 'budget') runBudget();
 }
 
 function recalculateModule(moduleName) {
   if (moduleName === 'model') runFinancialModel();
   if (moduleName === 'valuation') runValuation();
   if (moduleName === 'investment') runInvestment();
+  if (moduleName === 'budget') runBudget();
+  if (moduleName === 'treasury') runTreasury();
 }
 
 document.querySelector('.module-navigation').addEventListener('click', (event) => {
@@ -789,7 +1167,8 @@ document.querySelector('.module-navigation').addEventListener('click', (event) =
 function sourceBaseValue(key, fallback) {
   if (!currentReport?.model) return fallback;
   const values = Object.values(currentReport.model);
-  return Number(values.at(-1)?.[key]) || fallback;
+  const value = Number(values.at(-1)?.[key]);
+  return Number.isFinite(value) ? value : fallback;
 }
 
 function makeForecastCard(container, label, value, note = '') {
@@ -1037,6 +1416,8 @@ function runValuation() {
 }
 
 function runInvestment() {
+  const projectName = document.querySelector('#investment-name').value.trim() || 'Новый проект';
+  const projectDescription = document.querySelector('#investment-description').value.trim();
   const initial = Number(document.querySelector('#investment-initial').value);
   const discountRate = Number(document.querySelector('#investment-rate').value) / 100;
   const flows = document.querySelector('#investment-flows').value
@@ -1066,9 +1447,12 @@ function runInvestment() {
     : npv > 0 && irr > discountRate
       ? `При ставке дисконтирования ${(discountRate * 100).toFixed(1)}% проект создаёт положительную приведённую стоимость ${currency(npv)}. IRR ${(irr * 100).toFixed(2)}% выше ставки на ${((irr - discountRate) * 100).toFixed(2)} п.п.; простая окупаемость — ${payback ? `${payback} лет` : 'не достигается в заданном горизонте'}. Проверьте полноту потоков, налоги, остаточную стоимость и риск проекта.`
       : `При ставке дисконтирования ${(discountRate * 100).toFixed(1)}% проект не проходит базовый финансовый порог: NPV ${currency(npv)}, IRR ${(irr * 100).toFixed(2)}%. Простая окупаемость: ${payback ? `${payback} лет` : 'не достигается в заданном горизонте'}. Проверьте денежные потоки, горизонт и ставку; результат не учитывает дополнительные риски и финансирование.`;
-  document.querySelector('#investment-assessment').textContent = assessment;
+  const projectContext = `Проект: ${projectName}.${projectDescription ? ` Описание: ${projectDescription}` : ''}`;
+  document.querySelector('#investment-assessment').textContent = `${projectContext}\n${assessment}`;
   moduleResults.investment = {
     assumptions: {
+      'Название инвестпроекта': projectName,
+      'Описание инвестпроекта': projectDescription || 'Не указано',
       'Первоначальная инвестиция': Math.abs(initial),
       'Ставка дисконтирования, %': discountRate * 100,
       'Денежные потоки по годам': flows,
@@ -1078,7 +1462,7 @@ function runInvestment() {
       'IRR, %': Number.isFinite(irr) ? irr * 100 : 'Не определена',
       'Простой срок окупаемости, лет': payback || 'Не достигается',
     },
-    assessment,
+    assessment: `${projectContext}\n${assessment}`,
     forecasts: allFlows,
     tables: [{
       title: 'Денежные потоки проекта',
@@ -1088,10 +1472,393 @@ function runInvestment() {
   };
 }
 
+function importBudgetPlanFromModel() {
+  runFinancialModel();
+  const forecast = moduleResults.model.forecasts?.[0];
+  if (!forecast) {
+    document.querySelector('#budget-source-label').textContent = 'Финмодель не рассчитала плановый год.';
+    return;
+  }
+  document.querySelector('#budget-plan-revenue').value = Math.round(forecast.revenue);
+  document.querySelector('#budget-plan-ebitda').value = Math.round(forecast.ebitda);
+  document.querySelector('#budget-plan-net-income').value = Math.round(forecast.net_income);
+  document.querySelector('#budget-plan-fcff').value = Math.round(forecast.fcff);
+  document.querySelector('#budget-source-label').textContent = 'План подставлен из первого прогнозного года финансовой модели.';
+}
+
+function calculatePlanFactRows() {
+  const factModel = currentReport?.model || {};
+  const factEntries = Object.entries(factModel);
+  const factEntry = factEntries.at(-1);
+  const fact = factEntry ? factEntry[1] : null;
+  const factPeriod = factEntry ? factEntry[0] : null;
+  const plan = {
+    revenue: Number(document.querySelector('#budget-plan-revenue').value),
+    ebitda: Number(document.querySelector('#budget-plan-ebitda').value),
+    net_income: Number(document.querySelector('#budget-plan-net-income').value),
+    fcff: Number(document.querySelector('#budget-plan-fcff').value),
+  };
+  const metrics = [
+    ['Выручка', 'revenue', 'rev'],
+    ['EBITDA', 'ebitda', 'ebitda'],
+    ['Чистая прибыль', 'net_income', 'net_inc'],
+    ['FCFF', 'fcff', 'fcff'],
+  ];
+  return { fact, factPeriod, plan, metrics: metrics.map(([label, planKey, factKey]) => {
+    const factValue = fact ? Number(fact[factKey]) : null;
+    const planValue = Number.isFinite(plan[planKey]) ? plan[planKey] : null;
+    const absolute = factValue !== null && planValue !== null ? factValue - planValue : null;
+    const percent = absolute !== null && planValue
+      ? absolute / Math.abs(planValue)
+      : null;
+    return { label, fact: factValue, plan: planValue, absolute, percent };
+  }) };
+}
+
+function runBudget() {
+  const data = calculatePlanFactRows();
+  document.querySelector('#budget-fact-source').textContent = data.factPeriod
+    ? `Отчётность: ${data.factPeriod}`
+    : 'Отчёт не загружен';
+  document.querySelector('#budget-plan-source').textContent = moduleResults.model.forecasts?.length
+    ? 'Финмодель: 1-й прогнозный год'
+    : 'План введён вручную';
+
+  const table = document.createElement('table');
+  const thead = document.createElement('thead');
+  const headRow = document.createElement('tr');
+  ['Показатель', 'План', 'Факт', 'Отклонение', 'Отклонение, %', 'Статус'].forEach((label) => {
+    const th = document.createElement('th');
+    th.textContent = label;
+    headRow.append(th);
+  });
+  thead.append(headRow);
+  const tbody = document.createElement('tbody');
+  data.metrics.forEach((item) => {
+    const row = document.createElement('tr');
+    const status = item.absolute === null
+      ? 'Недостаточно данных'
+      : item.absolute >= 0 ? 'План выполнен' : 'Отклонение ниже плана';
+    const values = [
+      item.label,
+      item.plan === null ? '—' : currency(item.plan),
+      item.fact === null ? '—' : currency(item.fact),
+      item.absolute === null ? '—' : currency(item.absolute),
+      item.percent === null ? '—' : `${ratioFormat.format(item.percent * 100)}%`,
+      status,
+    ];
+    values.forEach((value, index) => {
+      const td = document.createElement('td');
+      td.textContent = value;
+      if (index === 5) td.className = item.absolute !== null && item.absolute >= 0
+        ? 'budget-status-good'
+        : 'budget-status-bad';
+      row.append(td);
+    });
+    tbody.append(row);
+  });
+  table.append(thead, tbody);
+  document.querySelector('#budget-table').replaceChildren(table);
+
+  const available = data.metrics.filter((item) => item.absolute !== null);
+  const underPlan = available.filter((item) => item.absolute < 0);
+  const assessment = !currentReport
+    ? 'Фактические показатели недоступны: загрузите отчётность.'
+    : underPlan.length
+      ? `Ниже плана оказались: ${underPlan.map((item) => `${item.label} (${currency(item.absolute)}; ${ratioFormat.format(item.percent * 100)}%)`).join('; ')}.`
+      : 'Все доступные показатели соответствуют плану или превышают его.';
+  document.querySelector('#budget-assessment').textContent = assessment;
+
+  moduleResults.budget = {
+    assumptions: {
+      'Выручка, план': data.plan.revenue,
+      'EBITDA, план': data.plan.ebitda,
+      'Чистая прибыль, план': data.plan.net_income,
+      'FCFF, план': data.plan.fcff,
+    },
+    metrics: Object.fromEntries(data.metrics.map((item) => [item.label, {
+      план: item.plan,
+      факт: item.fact,
+      отклонение: item.absolute,
+      отклонение_процент: item.percent,
+    }])),
+    assessment,
+    tables: [{
+      title: 'План-факт',
+      columns: ['Показатель', 'План', 'Факт', 'Отклонение', 'Отклонение, %', 'Статус'],
+      rows: data.metrics.map((item) => {
+        const status = item.absolute === null
+          ? 'Недостаточно данных'
+          : item.absolute >= 0 ? 'План выполнен' : 'Отклонение ниже плана';
+        return {
+          Показатель: item.label,
+          План: item.plan,
+          Факт: item.fact,
+          Отклонение: item.absolute,
+          'Отклонение, %': item.percent === null ? null : item.percent * 100,
+          Статус: status,
+        };
+      }),
+    }],
+  };
+}
+
+function runTreasury() {
+  const openingCash = Number(document.querySelector('#treasury-opening-cash').value) || 0;
+  const minimumCash = Number(document.querySelector('#treasury-min-cash').value) || 0;
+  const startDateInput = document.querySelector('#treasury-start-date').value;
+  const startDate = startDateInput
+    ? new Date(`${startDateInput}T00:00:00`)
+    : new Date();
+  if (Number.isNaN(startDate.getTime())) return;
+
+  const dailyRows = [];
+  let balance = openingCash;
+  let minimumBalance = openingCash;
+  let minimumDate = startDate;
+  let gapCount = 0;
+
+  for (let day = 0; day < 30; day += 1) {
+    const date = new Date(startDate);
+    date.setDate(startDate.getDate() + day);
+    const dateKey = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+    const movements = treasuryEntries.filter((entry) => entry.date === dateKey);
+    const inflows = movements
+      .filter((entry) => entry.type === 'inflow')
+      .reduce((sum, entry) => sum + entry.amount, 0);
+    const outflows = movements
+      .filter((entry) => entry.type === 'outflow')
+      .reduce((sum, entry) => sum + entry.amount, 0);
+    const net = inflows - outflows;
+    balance += net;
+    if (balance < minimumBalance) {
+      minimumBalance = balance;
+      minimumDate = date;
+    }
+    if (balance < minimumCash) gapCount += 1;
+    dailyRows.push({
+      date: dateKey,
+      label: date.toLocaleDateString('ru-RU'),
+      inflows,
+      outflows,
+      net,
+      balance,
+    });
+  }
+
+  const cards = document.querySelector('#treasury-cards');
+  cards.replaceChildren();
+  makeForecastCard(cards, 'Начальный остаток', currency(openingCash), 'На начало горизонта');
+  makeForecastCard(cards, 'Минимальный остаток', currency(minimumBalance), minimumDate.toLocaleDateString('ru-RU'));
+  makeForecastCard(cards, 'Остаток в конце периода', currency(balance), gapCount ? `Разрыв: ${gapCount} дн.` : 'Без кассового разрыва');
+  if (window.Plotly) {
+    window.Plotly.react('treasury-chart', [{
+      name: 'Прогнозный остаток',
+      x: dailyRows.map((row) => row.date),
+      y: dailyRows.map((row) => row.balance),
+      type: 'scatter',
+      mode: 'lines+markers',
+      line: { color: '#3987a0', width: 2 },
+      marker: { size: 5, color: '#3987a0' },
+      hovertemplate: '%{x}<br>Остаток: %{y:,.0f}<extra></extra>',
+    }], {
+      margin: { t: 12, r: 12, b: 42, l: 56 },
+      paper_bgcolor: 'rgba(0,0,0,0)',
+      plot_bgcolor: 'rgba(0,0,0,0)',
+      font: { family: 'DM Sans, sans-serif', color: '#66756e', size: 11 },
+      xaxis: { type: 'date', fixedrange: true, showgrid: false },
+      yaxis: { fixedrange: true, gridcolor: '#edf0ec', zerolinecolor: '#dce2dc', tickformat: ',.0f' },
+      hoverlabel: { bgcolor: '#173d35', font: { color: '#fff' } },
+    }, { responsive: true, displayModeBar: false });
+  }
+
+  const table = document.createElement('table');
+  const thead = document.createElement('thead');
+  const headRow = document.createElement('tr');
+  ['Дата', 'Поступления', 'Выплаты', 'Чистый поток', 'Прогноз остатка'].forEach((label) => {
+    const th = document.createElement('th');
+    th.textContent = label;
+    headRow.append(th);
+  });
+  thead.append(headRow);
+  const tbody = document.createElement('tbody');
+  dailyRows.forEach((row) => {
+    const tr = document.createElement('tr');
+    [row.label, currency(row.inflows), currency(row.outflows), currency(row.net), currency(row.balance)].forEach((value, index) => {
+      const td = document.createElement('td');
+      td.textContent = value;
+      if (index === 4) td.className = row.balance < minimumCash ? 'treasury-gap' : 'treasury-safe';
+      tr.append(td);
+    });
+    tbody.append(tr);
+  });
+  table.append(thead, tbody);
+  const registryHeading = document.createElement('h3');
+  registryHeading.textContent = 'Реестр зарегистрированных движений';
+  registryHeading.className = 'treasury-registry-heading';
+  const registryTable = document.createElement('table');
+  const registryThead = document.createElement('thead');
+  const registryHeadRow = document.createElement('tr');
+  ['Дата', 'Назначение', 'Сумма', 'Тип', 'Статус', 'Действие'].forEach((label) => {
+    const th = document.createElement('th');
+    th.textContent = label;
+    registryHeadRow.append(th);
+  });
+  registryThead.append(registryHeadRow);
+  const registryTbody = document.createElement('tbody');
+  treasuryEntries.forEach((entry, entryIndex) => {
+    const tr = document.createElement('tr');
+    [entry.date, entry.name, currency(entry.amount), entry.type === 'inflow' ? 'Поступление' : 'Выплата', entry.status === 'paid' ? 'Выполненная' : entry.status === 'confirmed' ? 'Подтверждённая' : 'Плановая'].forEach((value) => {
+      const td = document.createElement('td');
+      td.textContent = value;
+      tr.append(td);
+    });
+    const actionCell = document.createElement('td');
+    const removeButton = document.createElement('button');
+    removeButton.type = 'button';
+    removeButton.className = 'treasury-remove-button';
+    removeButton.textContent = 'Удалить';
+    removeButton.addEventListener('click', () => {
+      treasuryEntries.splice(entryIndex, 1);
+      persistTreasury();
+      runTreasury();
+    });
+    actionCell.append(removeButton);
+    tr.append(actionCell);
+    registryTbody.append(tr);
+  });
+  registryTable.append(registryThead, registryTbody);
+  document.querySelector('#treasury-table').replaceChildren(table, registryHeading, registryTable);
+
+  const firstGap = dailyRows.find((row) => row.balance < minimumCash);
+  const assessment = gapCount
+    ? `Кассовый разрыв возможен с ${firstGap.label}: остаток опускается ниже контрольного уровня ${currency(minimumCash)}. Минимальный остаток ${currency(minimumBalance)} ожидается ${minimumDate.toLocaleDateString('ru-RU')}. Проверьте приоритеты, отсрочку подтверждённых выплат и ускорение поступлений.`
+    : `В 30-дневном горизонте остаток не опускается ниже контрольного уровня ${currency(minimumCash)}. Минимальный остаток ${currency(minimumBalance)} ожидается ${minimumDate.toLocaleDateString('ru-RU')}.`;
+  document.querySelector('#treasury-assessment').textContent = assessment;
+
+  const entriesRows = treasuryEntries.map((entry) => ({
+    Дата: entry.date,
+    Назначение: entry.name,
+    Сумма: entry.amount,
+    Тип: entry.type === 'inflow' ? 'Поступление' : 'Выплата',
+    Статус: entry.status === 'paid' ? 'Выполненная' : entry.status === 'confirmed' ? 'Подтверждённая' : 'Плановая',
+  }));
+  moduleResults.treasury = {
+    assumptions: {
+      'Начальный остаток': openingCash,
+      'Контрольный остаток': minimumCash,
+      'Начало прогноза': startDateInput,
+      'Горизонт, дней': 30,
+    },
+    metrics: {
+      'Начальный остаток': openingCash,
+      'Минимальный остаток': minimumBalance,
+      'Остаток в конце периода': balance,
+      'Дней с кассовым разрывом': gapCount,
+    },
+    assessment,
+    entries: entriesRows,
+    forecasts: dailyRows,
+    tables: [
+      {
+        title: 'Прогноз остатка на 30 дней',
+        columns: ['Дата', 'Поступления', 'Выплаты', 'Чистый поток', 'Прогнозный остаток'],
+        rows: dailyRows.map((row) => ({
+          Дата: row.label,
+          Поступления: row.inflows,
+          Выплаты: row.outflows,
+          'Чистый поток': row.net,
+          'Прогнозный остаток': row.balance,
+        })),
+      },
+      {
+        title: 'Реестр движений',
+        columns: ['Дата', 'Назначение', 'Сумма', 'Тип', 'Статус'],
+        rows: entriesRows,
+      },
+    ],
+  };
+  persistTreasury();
+}
+
+function persistTreasury() {
+  try {
+    localStorage.setItem('finplatform_treasury_entries', JSON.stringify(treasuryEntries));
+    localStorage.setItem('finplatform_treasury_opening_cash', document.querySelector('#treasury-opening-cash').value);
+    localStorage.setItem('finplatform_treasury_minimum_cash', document.querySelector('#treasury-min-cash').value);
+    localStorage.setItem('finplatform_treasury_start_date', document.querySelector('#treasury-start-date').value);
+  } catch (_) {
+    // Local storage can be unavailable in restricted browser modes.
+  }
+}
+
+function loadTreasury() {
+  try {
+    const savedEntries = JSON.parse(localStorage.getItem('finplatform_treasury_entries') || '[]');
+    if (Array.isArray(savedEntries)) treasuryEntries = savedEntries;
+    document.querySelector('#treasury-opening-cash').value = localStorage.getItem('finplatform_treasury_opening_cash') || '0';
+    document.querySelector('#treasury-min-cash').value = localStorage.getItem('finplatform_treasury_minimum_cash') || '0';
+    document.querySelector('#treasury-start-date').value = localStorage.getItem('finplatform_treasury_start_date') || '';
+  } catch (_) {
+    treasuryEntries = [];
+  }
+}
+
 document.querySelector('#model-run').addEventListener('click', runFinancialModel);
 document.querySelector('#model-scenario').addEventListener('change', runFinancialModel);
 document.querySelector('#valuation-run').addEventListener('click', runValuation);
 document.querySelector('#investment-run').addEventListener('click', runInvestment);
+document.querySelector('#budget-run').addEventListener('click', runBudget);
+document.querySelector('#treasury-import-cash').addEventListener('click', () => {
+  const cash = sourceBaseValue('cash_end', null);
+  if (cash === null) {
+    document.querySelector('#treasury-opening-cash').value = 0;
+    showNotice('В отчётности не найден остаток денежных средств.', true);
+  } else {
+    document.querySelector('#treasury-opening-cash').value = Math.round(cash);
+  }
+  runTreasury();
+});
+
+document.querySelector('#treasury-add-entry').addEventListener('click', () => {
+  const date = document.querySelector('#treasury-entry-date').value;
+  const name = document.querySelector('#treasury-entry-name').value.trim();
+  const amount = Number(document.querySelector('#treasury-entry-amount').value);
+  if (!date || !name || !Number.isFinite(amount) || amount <= 0) {
+    showNotice('Укажите дату, назначение и положительную сумму движения.', true);
+    return;
+  }
+  treasuryEntries.push({
+    date,
+    name,
+    amount,
+    type: document.querySelector('#treasury-entry-type').value,
+    status: document.querySelector('#treasury-entry-status').value,
+  });
+  persistTreasury();
+  document.querySelector('#treasury-entry-name').value = '';
+  document.querySelector('#treasury-entry-amount').value = 0;
+  runTreasury();
+});
+
+document.querySelector('#treasury-run').addEventListener('click', runTreasury);
+function initializeTreasuryDates() {
+  if (!document.querySelector('#treasury-start-date').value) {
+    const today = new Date();
+    const dateKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    document.querySelector('#treasury-start-date').value = dateKey;
+  }
+  if (!document.querySelector('#treasury-entry-date').value) {
+    document.querySelector('#treasury-entry-date').value = document.querySelector('#treasury-start-date').value;
+  }
+}
+loadTreasury();
+initializeTreasuryDates();
+runTreasury();
+document.querySelector('#budget-import-model').addEventListener('click', () => {
+  importBudgetPlanFromModel();
+  runBudget();
+});
 
 setActiveModule('reporting');
 loadFromDatabase();

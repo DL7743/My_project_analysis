@@ -395,6 +395,49 @@ def read_excel_sheets(file_bytes: bytes, file_name: str = '') -> dict[str, pd.Da
     return sheets
 
 
+LINE_TAG_ALIASES = {
+    'revenue': ('Выручка от реализации', 'Revenue', 'Sales'),
+    'cogs': ('Себестоимость реализованной', 'Cost of goods sold', 'Cost of sales', 'COGS'),
+    'gross_profit': ('Валовая прибыль', 'Gross profit'),
+    'ebitda': ('EBITDA',),
+    'depreciation': ('Амортизация основных средств', 'Depreciation and amortization', 'Depreciation'),
+    'ebit': ('Операционная прибыль (EBIT)', 'Operating profit (EBIT)', 'EBIT'),
+    'net_income': ('Чистая прибыль', 'Net income', 'Net profit'),
+    'cash': ('Денежные средства', 'Cash and cash equivalents', 'Cash'),
+    'receivables': ('Дебиторская задолженность', 'Accounts receivable', 'Trade receivables', 'Receivables'),
+    'inventory': ('Товарно-материальные запасы', 'Товарные запасы', 'Inventories', 'Inventory'),
+    'payables': ('Кредиторская задолженность', 'Accounts payable', 'Trade payables', 'Payables'),
+    'equity': ('Итого собственный капитал', 'Total equity'),
+    'total_assets': ('Итого активы', 'Total assets'),
+    'interest_expense': ('Процентные расходы', 'Interest expense', 'Finance costs', 'Borrowing costs'),
+}
+
+
+def apply_line_mapping(sheets: dict[str, pd.DataFrame], mapping: dict[str, str]) -> dict[str, pd.DataFrame]:
+    if not mapping:
+        return sheets
+
+    normalized_mapping = {
+        str(source).strip().casefold(): str(tag).strip().casefold()
+        for source, tag in mapping.items()
+        if source is not None and tag
+    }
+    mapped_sheets = {}
+    for sheet_name, frame in sheets.items():
+        mapped = frame.copy()
+        if mapped.empty or not len(mapped.columns):
+            mapped_sheets[sheet_name] = mapped
+            continue
+        label_column = mapped.columns[0]
+        for row_index, label in mapped[label_column].items():
+            tag = normalized_mapping.get(str(label).strip().casefold())
+            if tag not in LINE_TAG_ALIASES:
+                continue
+            mapped.at[row_index, label_column] = LINE_TAG_ALIASES[tag][0]
+        mapped_sheets[sheet_name] = mapped
+    return mapped_sheets
+
+
 def clean_num(value) -> float:
     number = _validation_number(value)
     return number if number is not None else 0.0
@@ -982,6 +1025,172 @@ def populate_kpi_reconciliation(
                 set_cell_val(frame, period, keywords, value)
 
 
+def calculate_financial_ratios(
+    sheets: dict[str, pd.DataFrame],
+    model: dict[str, dict[str, float]],
+) -> dict[str, dict[str, float | None]]:
+    pnl = sheets.get('pnl', pd.DataFrame())
+    balance = sheets.get('balance', pd.DataFrame())
+    ratios = {}
+    balance_periods = sorted(get_periods(balance), key=_period_sort_key)
+
+    def divide(numerator, denominator):
+        if numerator is None or denominator in (None, 0):
+            return None
+        return numerator / denominator
+
+    def reported(frame, period, aliases):
+        return _reported_value(frame, period, aliases)
+
+    def average_balance(period, previous_period, aliases):
+        if previous_period is None:
+            return None
+        current_value = reported(balance, period, aliases)
+        previous_value = reported(balance, previous_period, aliases)
+        if current_value is None or previous_value is None:
+            return None
+        return (current_value + previous_value) / 2
+
+    for period, metrics in model.items():
+        previous_periods = [
+            candidate for candidate in balance_periods
+            if _period_sort_key(candidate) < _period_sort_key(period)
+            and period_kind(candidate) == period_kind(period)
+        ]
+        previous_period = previous_periods[-1] if previous_periods else None
+        revenue = reported(pnl, period, ('Выручка', 'Revenue', 'Sales'))
+        gross = reported(pnl, period, ('Валовая прибыль', 'Gross profit'))
+        ebitda = reported(pnl, period, ('EBITDA',))
+        ebit = reported(pnl, period, ('Операционная прибыль (EBIT)', 'Operating profit (EBIT)', 'EBIT'))
+        interest_expense = reported(
+            pnl, period,
+            ('Процентные расходы', 'Interest expense', 'Finance costs', 'Borrowing costs'),
+        )
+        net_income = reported(pnl, period, ('Чистая прибыль', 'Net income', 'Net profit'))
+        cogs = reported(pnl, period, ('Себестоимость', 'Cost of goods sold', 'Cost of sales', 'COGS'))
+        current_assets = reported(
+            balance, period,
+            ('Итого краткосрочные активы', 'Total current assets', 'Current assets'),
+        )
+        current_liabilities = reported(
+            balance, period,
+            ('Итого краткосрочные обязательства', 'Total current liabilities', 'Current liabilities'),
+        )
+        inventory = reported(
+            balance, period,
+            ('Товарно-материальные запасы', 'Товарные запасы', 'Inventories', 'Inventory'),
+        )
+        cash = reported(balance, period, ('Денежные средства', 'Cash and cash equivalents', 'Cash'))
+        total_assets = reported(balance, period, ('Итого активы', 'Total assets'))
+        equity = reported(balance, period, ('Итого собственный капитал', 'Total equity'))
+        receivables = reported(
+            balance, period,
+            ('Дебиторская задолженность', 'Accounts receivable', 'Trade receivables', 'Receivables'),
+        )
+        payables = reported(
+            balance, period,
+            ('Кредиторская задолженность', 'Accounts payable', 'Trade payables', 'Payables'),
+        )
+        long_term_debt = reported(
+            balance, period,
+            ('Долгосрочные банковские займы', 'Long-term borrowings', 'Long-term loans', 'Long term debt'),
+        )
+        short_term_debt = reported(
+            balance, period,
+            ('Краткосрочные займы', 'Short-term borrowings', 'Short-term loans', 'Short term debt'),
+        )
+
+        if current_assets is None:
+            current_assets = metrics.get('cur_assets')
+        if current_liabilities is None:
+            current_liabilities = metrics.get('st_liab')
+        if cash is None:
+            cash = metrics.get('cash_end')
+        if total_assets is None:
+            total_assets = metrics.get('tot_assets')
+        if equity is None:
+            equity = metrics.get('equity')
+
+        average_equity = average_balance(
+            period, previous_period,
+            ('Итого собственный капитал', 'Total equity'),
+        )
+        average_assets = average_balance(period, previous_period, ('Итого активы', 'Total assets'))
+        average_receivables = average_balance(
+            period, previous_period,
+            ('Дебиторская задолженность', 'Accounts receivable', 'Trade receivables', 'Receivables'),
+        )
+        average_inventory = average_balance(
+            period, previous_period,
+            ('Товарно-материальные запасы', 'Товарные запасы', 'Inventories', 'Inventory'),
+        )
+        average_payables = average_balance(
+            period, previous_period,
+            ('Кредиторская задолженность', 'Accounts payable', 'Trade payables', 'Payables'),
+        )
+        period_days = {
+            'year': 365,
+            'quarter': 365 / 4,
+            'month': 365 / 12,
+        }[period_kind(period)]
+        net_debt = (
+            long_term_debt + short_term_debt - cash
+            if long_term_debt is not None and short_term_debt is not None and cash is not None
+            else None
+        )
+        dso = divide(average_receivables, revenue)
+        dio = divide(average_inventory, abs(cogs) if cogs is not None else None)
+        dpo = divide(average_payables, abs(cogs) if cogs is not None else None)
+
+        ratios[period] = {
+            'gross_margin': divide(gross, revenue),
+            'ebitda_margin': divide(ebitda, revenue),
+            'net_margin': divide(net_income, revenue),
+            'current_ratio': divide(current_assets, current_liabilities),
+            'quick_ratio': divide(current_assets - inventory, current_liabilities)
+            if current_assets is not None and inventory is not None
+            else None,
+            'cash_ratio': divide(cash, current_liabilities),
+            'equity_ratio': divide(equity, total_assets),
+            'roe': divide(net_income, average_equity),
+            'roa': divide(net_income, average_assets),
+            'net_debt_to_ebitda': divide(net_debt, ebitda),
+            'interest_coverage': divide(ebit, abs(interest_expense) if interest_expense is not None else None),
+            'dso': dso * period_days if dso is not None else None,
+            'dio': dio * period_days if dio is not None else None,
+            'dpo': dpo * period_days if dpo is not None else None,
+            'cash_conversion_cycle': dso * period_days + dio * period_days - dpo * period_days
+            if dso is not None and dio is not None and dpo is not None
+            else None,
+        }
+
+    return ratios
+
+
+def calculate_plan_fact(plan: dict[str, float | None], fact: dict[str, float | None]) -> dict[str, dict[str, float | None]]:
+    rows = {}
+    for metric in ('revenue', 'ebitda', 'net_income', 'fcff'):
+        plan_value = plan.get(metric)
+        fact_value = fact.get(metric)
+        absolute = (
+            fact_value - plan_value
+            if fact_value is not None and plan_value is not None
+            else None
+        )
+        percent = (
+            absolute / abs(plan_value)
+            if absolute is not None and plan_value not in (None, 0)
+            else None
+        )
+        rows[metric] = {
+            'plan': plan_value,
+            'fact': fact_value,
+            'absolute': absolute,
+            'percent': percent,
+        }
+    return rows
+
+
 def frame_records(frame: pd.DataFrame) -> list[dict]:
     return json.loads(frame.to_json(orient='records', date_format='iso', force_ascii=False))
 
@@ -997,6 +1206,7 @@ def build_report(sheets: dict[str, pd.DataFrame]) -> dict:
         tables.get('balance', pd.DataFrame()),
         tables.get('cashflow', pd.DataFrame()),
     )
+    financial_ratios = calculate_financial_ratios(tables, model)
     if 'kpi' in tables:
         populate_kpi_reconciliation(tables['kpi'], model, tables.get('balance', pd.DataFrame()))
     available_periods = sorted(
@@ -1028,6 +1238,7 @@ def build_report(sheets: dict[str, pd.DataFrame]) -> dict:
             for period in period_keys
         ],
         'model': model,
+        'financial_ratios': financial_ratios,
         'summary': summary,
         'tables': {
             name: {

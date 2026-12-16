@@ -9,6 +9,7 @@ from api.report import router as report_router
 from api.save import router as save_router
 from api.pdf import router as pdf_router
 from api.excel import router as excel_router
+from api.presentation import router as presentation_router
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -20,6 +21,7 @@ app.include_router(ai_router)
 app.include_router(save_router)
 app.include_router(pdf_router)
 app.include_router(excel_router)
+app.include_router(presentation_router)
 
 
 @app.get('/', include_in_schema=False)

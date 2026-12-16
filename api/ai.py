@@ -21,8 +21,10 @@ def build_analysis_prompt(module: str, report: dict, module_context: dict, quest
     module_names = {
         'reporting': 'анализ финансовой отчётности',
         'model': 'финансовое моделирование и сценарный прогноз',
-        'valuation': 'оценка компании методом DCF',
+        'valuation': 'оценка стоимости компании методом DCF',
         'investment': 'оценка инвестиционного проекта',
+        'budget': 'бюджетирование и анализ отклонений план-факт',
+        'treasury': 'казначейство, платежный календарь и прогноз ликвидности',
     }
     context = {
         'report': report,

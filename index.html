@@ -8,9 +8,9 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/styles.css?v=23">
+    <link rel="stylesheet" href="/styles.css?v=25">
     <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" defer></script>
-    <script src="/dashboard.js?v=23" defer></script>
+    <script src="/dashboard.js?v=25" defer></script>
   </head>
   <body>
     <header class="topbar">
@@ -20,6 +20,7 @@
       </a>
       <div class="topbar-right">
         <span class="connection"><i id="connection-dot"></i><span id="connection-label">Проверка данных</span></span>
+        <button class="button button-light" id="presentation-trigger" type="button" aria-label="Сформировать презентацию" title="Сформировать презентацию" hidden><span class="export-short" aria-hidden="true">PPT</span><span class="export-long">Презентация</span></button>
         <button class="button button-light" id="print-trigger" type="button" aria-label="Скачать текущий модуль в PDF" title="Скачать PDF" hidden><span class="export-short" aria-hidden="true">PDF</span><span class="export-long">Скачать PDF</span></button>
         <button class="button button-light" id="excel-trigger" type="button" aria-label="Скачать текущий модуль в Excel" title="Скачать Excel" hidden><span class="export-short" aria-hidden="true">XLSX</span><span class="export-long">Скачать Excel</span></button>
         <button class="button button-light" id="upload-trigger" type="button">Загрузить отчёт</button>
@@ -33,8 +34,10 @@
         <nav class="module-navigation" aria-label="Модули платформы">
           <button class="module-nav-item is-active" data-module="reporting" type="button"><span class="module-icon">01</span><span><strong>Отчётность</strong><small>Excel и анализ</small></span></button>
           <button class="module-nav-item" data-module="model" type="button"><span class="module-icon">02</span><span><strong>Финансовая модель</strong><small>Прогнозы и сценарии</small></span></button>
-          <button class="module-nav-item" data-module="valuation" type="button"><span class="module-icon">03</span><span><strong>Оценка компании</strong><small>DCF и чувствительность</small></span></button>
-          <button class="module-nav-item" data-module="investment" type="button"><span class="module-icon">04</span><span><strong>Оценка инвестиций</strong><small>NPV и IRR</small></span></button>
+          <button class="module-nav-item" data-module="budget" type="button"><span class="module-icon">03</span><span><strong>Бюджетирование</strong><small>План-факт и отклонения</small></span></button>
+          <button class="module-nav-item" data-module="treasury" type="button"><span class="module-icon">04</span><span><strong>Казначейство</strong><small>Платежный календарь</small></span></button>
+          <button class="module-nav-item" data-module="valuation" type="button"><span class="module-icon">05</span><span><strong>Оценка стоимости компании</strong><small>DCF и чувствительность</small></span></button>
+          <button class="module-nav-item" data-module="investment" type="button"><span class="module-icon">06</span><span><strong>Оценка инвестиций</strong><small>NPV и IRR</small></span></button>
         </nav>
 
         <div id="report-subnavigation" class="report-subnavigation">
@@ -90,6 +93,24 @@
             <span>ЕДИНИЦЫ ИСХОДНОЙ КНИГИ</span>
           </div>
           <div id="metrics" class="metrics-grid"></div>
+
+          <section id="financial-analysis" class="data-section" hidden>
+            <div class="section-heading">
+              <div><p class="eyebrow">ПОКАЗАТЕЛИ / CVP</p><h2>Финансовая диагностика</h2></div>
+            </div>
+            <div id="financial-ratios" class="financial-analysis-grid"></div>
+            <div class="cvp-layout">
+              <div>
+                <h3>Классификация расходов</h3>
+                <p class="cvp-note">Не отмечайте одновременно итоговую статью и её составляющие.</p>
+                <div id="cost-classification" class="cost-classification-list"></div>
+              </div>
+              <div>
+                <h3>Точка безубыточности</h3>
+                <div id="cvp-results" class="financial-analysis-grid"></div>
+              </div>
+            </div>
+          </section>
 
           <section id="chart-section" class="data-section">
             <div class="section-heading">
@@ -160,8 +181,43 @@
           </section>
         </section>
 
+        <section id="budget-module" class="module-panel" hidden>
+          <div class="module-header">
+            <div><p class="eyebrow">ПЛАН-ФАКТ КОНТРОЛЬ</p><h1>Бюджетирование</h1></div>
+            <span class="status-tag">Отчётность × Финмодель</span>
+          </div>
+          <div class="budget-layout">
+            <aside class="assumption-panel">
+              <div class="section-heading"><div><p class="eyebrow">ПЛАНОВЫЕ ДОПУЩЕНИЯ</p><h2>На первый год</h2></div></div>
+              <p id="budget-source-label" class="input-note">План берётся из финансовой модели.</p>
+              <label>Выручка, план<input id="budget-plan-revenue" type="number" step="1000" value="0"></label>
+              <label>EBITDA, план<input id="budget-plan-ebitda" type="number" step="1000" value="0"></label>
+              <label>Чистая прибыль, план<input id="budget-plan-net-income" type="number" step="1000" value="0"></label>
+              <label>FCFF, план<input id="budget-plan-fcff" type="number" step="1000" value="0"></label>
+              <button class="button button-outline" id="budget-import-model" type="button">Подтянуть план из модели</button>
+              <button class="button button-dark" id="budget-run" type="button">Пересчитать план-факт</button>
+            </aside>
+            <div class="budget-panel">
+              <div class="budget-source-grid">
+                <article class="budget-source-card"><span>ФАКТ</span><strong id="budget-fact-source">Отчёт не загружен</strong></article>
+                <article class="budget-source-card"><span>ПЛАН</span><strong id="budget-plan-source">Финмодель не рассчитана</strong></article>
+              </div>
+              <div class="section-heading">
+                <div><p class="eyebrow">ОТКЛОНЕНИЯ ПО ПОКАЗАТЕЛЯМ</p><h2>План-факт</h2></div>
+              </div>
+              <div id="budget-table" class="table-scroll"></div>
+              <section class="module-evaluation"><p class="eyebrow">ИНТЕРПРЕТАЦИЯ</p><h2>Оценка отклонений</h2><p id="budget-assessment" class="assessment-copy"></p></section>
+            </div>
+          </div>
+          <section class="module-ai" data-module-ai="budget">
+            <div class="section-heading"><div><p class="eyebrow">GEMINI / БЮДЖЕТИРОВАНИЕ</p><h2>AI-аналитик план-факт</h2></div><button class="button button-dark" data-ai-generate="budget" type="button">Сформировать оценку</button></div>
+            <div class="question-form"><input data-ai-question="budget" type="text" maxlength="2000" placeholder="Спросите о причинах отклонений или рисках исполнения"><button class="button button-outline" data-ai-ask="budget" type="button">Спросить</button></div>
+            <pre class="ai-answer" data-ai-answer="budget" hidden></pre>
+          </section>
+        </section>
+
         <section id="valuation-module" class="module-panel" hidden>
-          <div class="module-header"><div><p class="eyebrow">МЕТОД ДИСКОНТИРОВАННЫХ ПОТОКОВ</p><h1>Оценка компании</h1></div><span class="status-tag">DCF</span></div>
+          <div class="module-header"><div><p class="eyebrow">МЕТОД ДИСКОНТИРОВАННЫХ ПОТОКОВ</p><h1>Оценка стоимости компании</h1></div><span class="status-tag">DCF</span></div>
           <div class="valuation-layout">
             <aside class="assumption-panel">
               <label>WACC, %<input id="valuation-wacc" type="number" value="12" step="0.1"></label>
@@ -184,10 +240,51 @@
           </section>
         </section>
 
+        <section id="treasury-module" class="module-panel" hidden>
+          <div class="module-header">
+            <div><p class="eyebrow">УПРАВЛЕНИЕ ЛИКВИДНОСТЬЮ</p><h1>Казначейство</h1></div>
+            <span class="status-tag">Платежный календарь на 30 дней</span>
+          </div>
+          <div class="treasury-layout">
+            <aside class="assumption-panel">
+              <div class="section-heading"><div><p class="eyebrow">ИСХОДНЫЕ ДАННЫЕ</p><h2>Доступные средства</h2></div></div>
+              <label>Начальный остаток на счетах<input id="treasury-opening-cash" type="number" step="1000" value="0"></label>
+              <label>Начало прогноза<input id="treasury-start-date" type="date"></label>
+              <label>Контрольный остаток<input id="treasury-min-cash" type="number" step="1000" value="0"></label>
+              <button class="button button-outline" id="treasury-import-cash" type="button">Подтянуть остаток из отчётности</button>
+              <button class="button button-dark" id="treasury-run" type="button">Пересчитать прогноз</button>
+            </aside>
+            <div class="treasury-panel">
+              <div id="treasury-cards" class="treasury-cards"></div>
+              <div id="treasury-chart" class="chart module-chart" aria-label="Прогноз остатка денежных средств"></div>
+              <section class="treasury-actions">
+                <div class="section-heading"><div><p class="eyebrow">РЕЕСТР ДВИЖЕНИЙ</p><h2>Поступления и выплаты</h2></div></div>
+                <div class="treasury-entry-grid">
+                  <label>Дата<input id="treasury-entry-date" type="date"></label>
+                  <label>Контрагент / назначение<input id="treasury-entry-name" type="text" maxlength="200" placeholder="Например: Платёж поставщику"></label>
+                  <label>Сумма<input id="treasury-entry-amount" type="number" step="1000" value="0"></label>
+                  <label>Тип<select id="treasury-entry-type"><option value="inflow">Поступление</option><option value="outflow">Выплата</option></select></label>
+                  <label>Статус<select id="treasury-entry-status"><option value="planned">Плановая</option><option value="confirmed">Подтверждённая</option><option value="paid">Выполненная</option></select></label>
+                  <button class="button button-dark" id="treasury-add-entry" type="button">Добавить движение</button>
+                </div>
+              </section>
+              <div id="treasury-table" class="table-scroll"></div>
+              <section class="module-evaluation"><p class="eyebrow">ИНТЕРПРЕТАЦИЯ</p><h2>Ликвидность и риски</h2><p id="treasury-assessment" class="assessment-copy"></p></section>
+            </div>
+          </div>
+          <section class="module-ai" data-module-ai="treasury">
+            <div class="section-heading"><div><p class="eyebrow">GEMINI / КАЗНАЧЕЙСТВО</p><h2>AI-аналитик ликвидности</h2></div><button class="button button-dark" data-ai-generate="treasury" type="button">Сформировать оценку</button></div>
+            <div class="question-form"><input data-ai-question="treasury" type="text" maxlength="2000" placeholder="Спросите о кассовых разрывах и приоритетах платежей"><button class="button button-outline" data-ai-ask="treasury" type="button">Спросить</button></div>
+            <pre class="ai-answer" data-ai-answer="treasury" hidden></pre>
+          </section>
+        </section>
+
         <section id="investment-module" class="module-panel" hidden>
           <div class="module-header"><div><p class="eyebrow">ДЕНЕЖНЫЕ ПОТОКИ ПРОЕКТА</p><h1>Оценка инвестиций</h1></div><span class="status-tag">NPV / IRR</span></div>
           <div class="investment-layout">
             <aside class="assumption-panel">
+              <label>Название инвестпроекта<input id="investment-name" type="text" value="Новый проект" maxlength="120"></label>
+              <label>Описание инвестпроекта<textarea id="investment-description" rows="4" maxlength="3000" placeholder="Назначение проекта, объекты инвестиций, срок запуска и ключевые допущения">Расширение производственных мощностей и выход на новые рынки</textarea></label>
               <label>Первоначальная инвестиция<input id="investment-initial" type="number" value="1000000" step="1000"></label>
               <label>Ставка дисконтирования, %<input id="investment-rate" type="number" value="12" step="0.1"></label>
               <label>Денежные потоки по годам<textarea id="investment-flows" rows="5">250000
@@ -209,6 +306,44 @@
             <pre class="ai-answer" data-ai-answer="investment" hidden></pre>
           </section>
         </section>
+
+        <dialog id="line-mapping-dialog" class="export-dialog line-mapping-dialog" aria-labelledby="line-mapping-title">
+          <form method="dialog">
+            <p class="eyebrow">МАППИНГ СТАТЕЙ</p>
+            <h2 id="line-mapping-title">Сопоставьте названия строк</h2>
+            <p class="mapping-note">Системные теги нужны для расчётов. Неизвестные строки можно оставить без сопоставления.</p>
+            <div id="line-mapping-list" class="line-mapping-list"></div>
+            <div class="export-dialog-actions">
+              <button class="button button-outline" value="cancel" type="submit">Позже</button>
+              <button class="button button-dark" value="confirm" type="submit">Применить маппинг</button>
+            </div>
+          </form>
+        </dialog>
+
+        <dialog id="presentation-dialog" class="export-dialog presentation-dialog" aria-labelledby="presentation-title">
+          <form method="dialog">
+            <p class="eyebrow">ФОРМАТ / ALBUM PDF</p>
+            <h2 id="presentation-title">Сформировать презентацию</h2>
+            <p class="mapping-note">Выберите модули, которые войдут в слайды итогового PDF-дека.</p>
+            <div class="presentation-module-list">
+              <label><input type="checkbox" value="reporting" data-presentation-module><span>Финансовая отчётность</span></label>
+              <label><input type="checkbox" value="model" data-presentation-module><span>Финансовая модель</span></label>
+              <label><input type="checkbox" value="treasury" data-presentation-module><span>Казначейство</span></label>
+              <label><input type="checkbox" value="budget" data-presentation-module><span>Бюджетирование</span></label>
+              <label><input type="checkbox" value="valuation" data-presentation-module><span>Оценка стоимости компании</span></label>
+              <label><input type="checkbox" value="investment" data-presentation-module><span>Оценка инвестиций</span></label>
+            </div>
+            <label for="presentation-language-select">Язык презентации</label>
+            <select id="presentation-language-select">
+              <option value="ru" selected>Русский</option>
+              <option value="en">English</option>
+            </select>
+            <div class="export-dialog-actions">
+              <button class="button button-outline" value="cancel" type="submit">Отмена</button>
+              <button class="button button-dark" value="confirm" type="submit">Создать PDF</button>
+            </div>
+          </form>
+        </dialog>
 
         <dialog id="export-language-dialog" class="export-dialog" aria-labelledby="export-language-title">
           <form method="dialog">

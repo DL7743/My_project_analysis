@@ -1,4 +1,5 @@
 import hmac
+import json
 import os
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
@@ -14,6 +15,7 @@ async def save_report(
     file: UploadFile = File(...),
     admin_password: str = Form(...),
     mode: str = Form(default='replace'),
+    mapping: str = Form(default='{}'),
 ):
     configured_password = os.getenv('ADMIN_PASSWORD', '')
     if not configured_password or not hmac.compare_digest(admin_password, configured_password):
@@ -28,14 +30,17 @@ async def save_report(
         raise HTTPException(status_code=413, detail='Файл пуст или превышает лимит 4 МБ.')
 
     try:
-        report, sheets = report_from_excel(file_bytes, file.filename)
+        parsed_mapping = json.loads(mapping)
+        if not isinstance(parsed_mapping, dict):
+            raise ValueError('Маппинг должен быть объектом JSON.')
+        report, sheets = report_from_excel(file_bytes, file.filename, parsed_mapping)
         missing_tables = {'pnl', 'balance', 'cashflow'}.difference(sheets)
         if missing_tables:
             raise HTTPException(
                 status_code=422,
                 detail='Для сохранения в Neon нужны распознанные листы ОПиУ, баланса и денежных потоков.',
             )
-        save_report_to_database(sheets, report, mode)
+        save_report_to_database(sheets, report, mode, parsed_mapping)
         return {'saved': True, 'mode': mode}
     except HTTPException:
         raise

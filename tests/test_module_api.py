@@ -10,9 +10,30 @@ from api.ai import AnalysisRequest, build_analysis_prompt, gemini_error_detail
 from api.excel import ExcelRequest, create_excel
 from api.export_translation import apply_export_translations
 from api.pdf import PdfRequest, _format_value, create_pdf
+from api.presentation import PresentationRequest, create_presentation
 
 
 class ModuleApiTests(unittest.TestCase):
+    def test_presentation_pdf_is_generated_for_selected_modules(self):
+        async def render_presentation():
+            response = create_presentation(PresentationRequest(
+                report={'company_name': 'ТОО Тест', 'periods': [{'label': '2025'}]},
+                selected_modules=['reporting', 'investment'],
+                module_data={
+                    'reporting': {'metrics': {'Выручка': 1000}, 'assessment': 'Рост выручки.'},
+                    'investment': {'metrics': {'NPV': 1200, 'IRR, %': 18}},
+                },
+            ))
+            return b''.join([chunk async for chunk in response.body_iterator])
+
+        body = asyncio.run(render_presentation())
+        self.assertTrue(body.startswith(b'%PDF-'))
+
+    def test_presentation_requires_selected_module(self):
+        with self.assertRaises(HTTPException) as context:
+            create_presentation(PresentationRequest(report={'company_name': 'Тест'}))
+        self.assertEqual(context.exception.status_code, 400)
+
     def test_ai_prompt_includes_module_context_and_question(self):
         request = AnalysisRequest(
             module='valuation',
@@ -28,7 +49,7 @@ class ModuleApiTests(unittest.TestCase):
             request.question,
         )
 
-        self.assertIn('оценка компании методом DCF', prompt)
+        self.assertIn('оценка стоимости компании методом DCF', prompt)
         self.assertIn('equity_value', prompt)
         self.assertIn('Какие главные риски оценки?', prompt)
         self.assertIn('Отвечай по-русски', prompt)
