@@ -64,6 +64,36 @@ class FinanceCoreTests(unittest.TestCase):
             ['2024-Q1', '2024-Q2', '2024-Q3', '2024-Q4'],
         )
 
+    def test_balance_control_is_recalculated_as_assets_minus_passives(self):
+        balance = pd.DataFrame([
+            ['Денежные средства', 100],
+            ['Дебиторская задолженность', 20],
+            ['Основные средства и НМА (первоначальная стоимость)', 0],
+            ['Итого краткосрочные активы', 0],
+            ['Остаточная стоимость ОС', 0],
+            ['Итого долгосрочные активы', 0],
+            ['Баланс (итого активы)', 0],
+            ['Уставный капитал', 60],
+            ['Резервный капитал', 5],
+            ['Нераспределенная прибыль', 10],
+            ['Итого собственный капитал', 0],
+            ['Долгосрочные банковские займы', 8],
+            ['Итого долгосрочные обязательства', 0],
+            ['Краткосрочные займы', 2],
+            ['Итого краткосрочные обязательства', 0],
+            ['Баланс (итого капитал и обязательства)', 0],
+            ['Контроль баланса', 999],
+        ], columns=['Статья', '2024'])
+
+        compute_financial_model(
+            pd.DataFrame(columns=['Статья', '2024']),
+            balance,
+            pd.DataFrame(columns=['Статья', '2024']),
+        )
+
+        control = balance.loc[balance['Статья'] == 'Контроль баланса', '2024'].iloc[0]
+        self.assertEqual(control, 35)
+
     def test_reader_keeps_generic_sheets_and_detects_period_headers(self):
         workbook = Workbook()
         statement = workbook.active
@@ -225,6 +255,7 @@ class FinanceCoreTests(unittest.TestCase):
         validation = report['validation']
         self.assertEqual(validation['status'], 'invalid')
         self.assertEqual(validation['relationships'], 10)
+        self.assertTrue(validation['period_coverage'])
         messages = [issue['message'] for issue in validation['issues']]
         self.assertTrue(any('ошибка' in message for message in messages))
         self.assertTrue(any('за 2024' in message for message in messages))

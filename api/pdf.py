@@ -2,6 +2,7 @@ import io
 import math
 import re
 import unicodedata
+from decimal import Decimal, ROUND_HALF_UP
 from xml.sax.saxutils import escape
 
 from fastapi import APIRouter, HTTPException
@@ -43,13 +44,41 @@ def _format_value(value) -> str:
     if isinstance(value, (int, float)):
         if not math.isfinite(value):
             return '—'
-        if round(value, 2) == 0:
-            value = 0
-        integer, fraction = f'{value:,.2f}'.split('.')
-        fraction = fraction.rstrip('0')
-        formatted_integer = integer.replace(',', ' ')
-        return f'{formatted_integer},{fraction}' if fraction else formatted_integer
+        rounded = int(Decimal(str(value)).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+        return f'{rounded:,}'.replace(',', ' ')
     return str(value)
+
+
+def _roman_section_label(value) -> str:
+    text = str(value)
+    roman_parts = (
+        (1000, 'M'), (900, 'CM'), (500, 'D'), (400, 'CD'),
+        (100, 'C'), (90, 'XC'), (50, 'L'), (40, 'XL'),
+        (10, 'X'), (9, 'IX'), (5, 'V'), (4, 'IV'), (1, 'I'),
+    )
+
+    def to_roman(section_number: int) -> str:
+        roman_number = []
+        remainder = section_number
+        for amount, numeral in roman_parts:
+            count, remainder = divmod(remainder, amount)
+            roman_number.extend([numeral] * count)
+        return ''.join(roman_number)
+
+    standalone_number = re.fullmatch(r'(\s*)(\d+)([.)]?)(\s*)', text)
+    if standalone_number:
+        section_number = int(standalone_number.group(2))
+        if 1 <= section_number <= 3999:
+            return f'{standalone_number.group(1)}{to_roman(section_number)}{standalone_number.group(3)}{standalone_number.group(4)}'
+        return text
+
+    match = re.match(r'^(\s*)(\d+)([.)]?)(\s+)(.+)$', text)
+    if not match:
+        return text
+    section_number = int(match.group(2))
+    if not 1 <= section_number <= 3999:
+        return text
+    return f'{match.group(1)}{to_roman(section_number)}{match.group(3)}{match.group(4)}{match.group(5)}'
 
 
 def _paragraph_text(value) -> str:
@@ -148,7 +177,7 @@ def create_pdf(request: PdfRequest):
 
     periods = [period.get('label', '') for period in report.get('periods', [])]
 
-    def add_table(title: str, columns: list, rows: list[dict]) -> None:
+    def add_table(title: str, columns: list, rows: list[dict], table_name: str = '') -> None:
         if not rows:
             return
         story.append(Paragraph(_paragraph_text(title), heading_style))
@@ -156,7 +185,11 @@ def create_pdf(request: PdfRequest):
         table_data = [[Paragraph(_paragraph_text(column), table_header_style) for column in columns]]
         for row in rows:
             table_data.append([
-                Paragraph(_paragraph_text(row.get(column)), body_style)
+                Paragraph(_paragraph_text(
+                    _roman_section_label(row.get(column))
+                    if table_name == 'pnl' and columns and column == columns[0]
+                    else row.get(column)
+                ), body_style)
                 for column in columns
             ])
         column_count = max(len(columns), 1)
@@ -203,6 +236,7 @@ def create_pdf(request: PdfRequest):
             f"{labels['source_sheet']}: {table.get('title') or table_name}",
             table.get('columns', []),
             table.get('rows', []),
+            table_name,
         )
 
     assumptions = module_data.get('assumptions', {})

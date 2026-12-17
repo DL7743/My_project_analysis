@@ -93,6 +93,12 @@ h2 { margin: 0; font-size: 17px; line-height: 1.3; font-weight: 600; }
 .table-section { padding-bottom: 10px; }
 .row-count { color: var(--muted); }
 .table-scroll { overflow: auto; max-height: 560px; }
+#report-table.summary-table { width: 100%; table-layout: fixed; }
+#report-table.summary-table th:first-child, #report-table.summary-table td:first-child { width: 72%; white-space: normal; overflow-wrap: anywhere; }
+#report-table.summary-table th:last-child, #report-table.summary-table td:last-child { width: 28%; }
+#report-table.summary-table td:last-child { font-family: var(--mono); text-align: right; white-space: nowrap; }
+#financial-reconciliation table { min-width: 860px; }
+#financial-reconciliation th:first-child, #financial-reconciliation td:first-child { min-width: 240px; white-space: normal; }
 table { width: 100%; border-collapse: collapse; font-size: 12px; }
 th, td { min-width: 105px; padding: 10px 12px; border-bottom: 1px solid #edf0ec; text-align: left; vertical-align: top; }
 th { position: sticky; top: 0; z-index: 1; background: #f5f7f3; color: #5e6d65; font-size: 10px; font-weight: 600; }

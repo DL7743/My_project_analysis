@@ -689,7 +689,13 @@ def get_val(frame: pd.DataFrame, year: str, keywords: list[str]) -> float:
     return 0.0
 
 
-def set_cell_val(frame: pd.DataFrame, year: str, keywords: list[str], value: float) -> None:
+def set_cell_val(
+    frame: pd.DataFrame,
+    year: str,
+    keywords: list[str],
+    value: float,
+    overwrite: bool = False,
+) -> None:
     if frame.empty:
         return
     name_column = frame.columns[0]
@@ -702,7 +708,7 @@ def set_cell_val(frame: pd.DataFrame, year: str, keywords: list[str], value: flo
         matches = frame[names.str.contains(keyword.lower(), regex=False)]
         if not matches.empty:
             index = matches.index[0]
-            if pd.isna(frame.at[index, value_column]) or clean_num(frame.at[index, value_column]) == 0.0:
+            if overwrite or pd.isna(frame.at[index, value_column]) or clean_num(frame.at[index, value_column]) == 0.0:
                 frame.at[index, value_column] = round(value, 1)
             break
 
@@ -785,7 +791,6 @@ def compute_financial_model(
         (['баланс (итого активы)'], current_assets_base + long_term_assets_base),
     ]:
         set_cell_val(df_bal, base_year, keywords, value)
-
     equity_base = sum(get_val(df_bal, base_year, [keyword]) for keyword in [
         'уставный капитал', 'резервный капитал', 'нераспределенная прибыль'
     ])
@@ -802,6 +807,15 @@ def compute_financial_model(
         (['баланс (итого капитал'], equity_base + long_term_liabilities_base + short_term_liabilities_base),
     ]:
         set_cell_val(df_bal, base_year, keywords, value)
+    base_total_assets = get_val(df_bal, base_year, ['баланс (итого активы)'])
+    base_total_passives = get_val(df_bal, base_year, ['баланс (итого капитал'])
+    set_cell_val(
+        df_bal,
+        base_year,
+        ['контроль баланса'],
+        base_total_assets - base_total_passives,
+        overwrite=True,
+    )
 
     period_states = {}
     for index, year in enumerate(balance_years):
@@ -946,7 +960,13 @@ def compute_financial_model(
             (['контроль баланса'], total_assets - total_passives),
         ]
         for keywords, value in balance_values:
-            set_cell_val(df_bal, year, keywords, value)
+            set_cell_val(
+                df_bal,
+                year,
+                keywords,
+                value,
+                overwrite=keywords == ['контроль баланса'],
+            )
 
         metrics.update({
             'ocf': operating_cash_flow, 'icf': investing_cash_flow, 'fcf': financing_cash_flow,

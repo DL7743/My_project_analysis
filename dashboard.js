@@ -233,8 +233,37 @@ function displayReport(report, sourceName) {
   setActiveModule(activeModule);
 }
 
+function metricsForPeriod(periodKey) {
+  const modelMetrics = currentReport?.model?.[periodKey];
+  const metrics = { ...(modelMetrics || {}) };
+  const kpiTable = currentReport?.tables?.kpi;
+  const valueColumn = periodColumn(kpiTable, periodKey);
+  if (!kpiTable || !valueColumn) return metrics;
+  const metricAliases = [
+    ['rev', /выручк|revenue|sales/],
+    ['gross', /валов.{0,12}прибыл|gross profit/],
+    ['ebitda', /ebitda/],
+    ['net_inc', /чист.{0,12}прибыл|net income|net profit/],
+    ['ocf', /операцион.{0,16}денежн.{0,12}поток|operating cash flow|\bocf\b/],
+    ['fcff', /свободн.{0,20}денежн.{0,12}поток|free cash flow to firm|\bfcff\b/],
+    ['cash_end', /денежн.{0,12}средств.{0,12}конц|cash.{0,8}end/],
+    ['tot_assets', /итого активы|всего активы|total assets/],
+    ['equity', /собственн.{0,12}капитал|total equity/],
+  ];
+  for (const row of kpiTable.rows || []) {
+    const label = String(row[kpiTable.columns[0]] ?? '').toLocaleLowerCase('ru-RU').replace(/[ё]/g, 'е');
+    const value = typeof row[valueColumn] === 'number'
+      ? row[valueColumn]
+      : Number(String(row[valueColumn] ?? '').replace(/\s/g, '').replace(',', '.').replace(/[^\d.-]/g, ''));
+    if (!Number.isFinite(value)) continue;
+    const match = metricAliases.find(([, pattern]) => pattern.test(label));
+    if (match && !Number.isFinite(metrics[match[0]])) metrics[match[0]] = value;
+  }
+  return metrics;
+}
+
 function currentMetrics() {
-  return currentReport?.model?.[document.querySelector('#period-select').value] || {};
+  return metricsForPeriod(document.querySelector('#period-select').value);
 }
 
 function activePeriods() {
@@ -261,6 +290,9 @@ function renderMetrics(config) {
 
 function formattedTableValue(value, label) {
   if (typeof value !== 'number') return value ?? '';
+  if (/кпн|корпоративн.{0,30}подоходн.{0,20}налог|налог.{0,15}прибыл|corporate income tax|income tax/i.test(label)) {
+    return numberFormat.format(value);
+  }
   if (/%|маржа|margin|рентабельность|темп/i.test(label)) {
     const percentage = Math.abs(value) <= 1 ? value * 100 : value;
     return `${ratioFormat.format(percentage)}%`;
@@ -437,6 +469,66 @@ function renderCvpChart(cvp) {
   }, { responsive: true, displayModeBar: false });
 }
 
+function renderFinancialReconciliation(report) {
+  const container = document.querySelector('#financial-reconciliation');
+  const periods = report.periods || [];
+  const kpiTable = report.tables?.kpi;
+  const columns = ['Показатель', ...periods.map((period) => period.label)];
+  let rows = [];
+  if (kpiTable?.rows?.length) {
+    const labelColumn = kpiTable.columns[0];
+    rows = kpiTable.rows.map((sourceRow) => {
+      const row = { Показатель: sourceRow[labelColumn] ?? '' };
+      periods.forEach((period) => {
+        const periodValueColumn = periodColumn(kpiTable, period.key);
+        if (periodValueColumn) row[period.label] = sourceRow[periodValueColumn];
+      });
+      return row;
+    });
+  } else {
+    rows = ratioLabels.map(([label, key]) => {
+      const row = { Показатель: label };
+      periods.forEach((period) => {
+        row[period.label] = report.financial_ratios?.[period.key]?.[key];
+      });
+      return row;
+    }).filter((row) => periods.some((period) => Number.isFinite(row[period.label])));
+  }
+
+  const table = document.createElement('table');
+  const head = document.createElement('thead');
+  const headRow = document.createElement('tr');
+  columns.forEach((column) => {
+    const cell = document.createElement('th');
+    cell.textContent = column;
+    headRow.append(cell);
+  });
+  head.append(headRow);
+  const body = document.createElement('tbody');
+  rows.forEach((item) => {
+    const row = document.createElement('tr');
+    columns.forEach((column) => {
+      const cell = document.createElement('td');
+      const value = item[column];
+      if (typeof value !== 'number') {
+        cell.textContent = value ?? '—';
+      } else if (/%|рентабельн|маржа|margin/i.test(item.Показатель)) {
+        const percentage = Math.abs(value) <= 1 ? value * 100 : value;
+        cell.textContent = `${ratioFormat.format(percentage)}%`;
+      } else if (/коэффициент|индекс|нагрузка|ratio|leverage/i.test(item.Показатель)) {
+        cell.textContent = ratioFormat.format(value);
+      } else {
+        cell.textContent = currency(value);
+      }
+      row.append(cell);
+    });
+    body.append(row);
+  });
+  table.replaceChildren(head, body);
+  container.replaceChildren(table);
+  container.hidden = rows.length === 0;
+}
+
 function renderFinancialAnalysis() {
   const section = document.querySelector('#financial-analysis');
   const visible = Boolean(currentReport && activeView === 'summary');
@@ -456,6 +548,7 @@ function renderFinancialAnalysis() {
         : ratioFormat.format(value);
     return makeAnalysisCard(label, formatted);
   }));
+  renderFinancialReconciliation(currentReport);
 
   const classification = document.querySelector('#cost-classification');
   const results = document.querySelector('#cvp-results');
@@ -510,9 +603,40 @@ function renderFinancialAnalysis() {
 
 function tableData(config) {
   if (config.table === 'summary') {
+    const summaryRows = currentReport.summary || [];
+    if (summaryRows.length) {
+      const periods = activePeriods();
+      return {
+        columns: ['Показатель', 'Значение'],
+        rows: summaryRows.flatMap((row) => periods
+          .filter((period) => row[period.label] !== null && row[period.label] !== undefined)
+          .map((period) => ({
+            Показатель: `${row.Показатель || row.Metric || 'Показатель'} · ${period.label}`,
+            Значение: row[period.label],
+          }))),
+      };
+    }
+    const kpiTable = currentReport.tables?.kpi;
+    if (kpiTable?.rows?.length) {
+      const periods = activePeriods()
+        .map((period) => ({ label: period.label, column: periodColumn(kpiTable, period.key) }))
+        .filter((period) => period.column);
+      if (periods.length) {
+        const labelColumn = kpiTable.columns[0];
+        return {
+          columns: ['Показатель', 'Значение'],
+          rows: kpiTable.rows.flatMap((row) => periods
+            .filter((period) => row[period.column] !== null && row[period.column] !== undefined)
+            .map((period) => ({
+              Показатель: `${row[labelColumn]} · ${period.label}`,
+              Значение: row[period.column],
+            }))),
+        };
+      }
+    }
     return {
       columns: ['Показатель', ...activePeriods().map((period) => period.label)],
-      rows: currentReport.summary || [],
+      rows: [],
     };
   }
   return currentReport.tables[config.table] || { columns: [], rows: [] };
@@ -521,6 +645,7 @@ function tableData(config) {
 function renderTable(config) {
   const data = tableData(config);
   const table = document.querySelector('#report-table');
+  table.classList.toggle('summary-table', config.table === 'summary');
   document.querySelector('#table-section').hidden = (data.rows || []).length === 0;
   const head = document.createElement('thead');
   const headerRow = document.createElement('tr');
@@ -918,7 +1043,7 @@ function chooseExportLanguage() {
 
 function chartValues(key) {
   return activePeriods().map((period) => {
-    const metrics = currentReport.model?.[period.key] || {};
+    const metrics = metricsForPeriod(period.key);
     if (key === 'liabilities') return (metrics.lt_liab || 0) + (metrics.st_liab || 0);
     return metrics[key] || 0;
   });
@@ -927,7 +1052,8 @@ function chartValues(key) {
 function renderChart(config) {
   document.querySelector('#chart-title').textContent = config.chartTitle;
   const chartSection = document.querySelector('#chart-section');
-  chartSection.hidden = !config.traces.length || !Object.keys(currentReport.model || {}).length;
+  const hasMetrics = activePeriods().some((period) => Object.keys(metricsForPeriod(period.key)).length);
+  chartSection.hidden = !config.traces.length || !hasMetrics;
   if (chartSection.hidden || !window.Plotly) return;
   const traces = config.traces.map(([name, key, color]) => ({
     name,
@@ -954,7 +1080,8 @@ function renderView() {
   if (!currentReport) return;
   const baseConfig = viewConfig[activeView] || dynamicViews[activeView];
   if (!baseConfig) return;
-  const config = activeView === 'summary' && !currentReport.summary?.length
+  const hasSummaryData = currentReport.summary?.length || currentReport.tables?.kpi?.rows?.length;
+  const config = activeView === 'summary' && !hasSummaryData
     ? { ...baseConfig, metrics: [], traces: [], chartTitle: '' }
     : baseConfig;
   document.querySelector('#view-kicker').textContent = config.kicker;

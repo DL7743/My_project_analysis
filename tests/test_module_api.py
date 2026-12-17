@@ -13,7 +13,7 @@ from openpyxl import load_workbook
 from api.ai import AnalysisRequest, build_analysis_prompt, gemini_error_detail
 from api.excel import ExcelRequest, create_excel
 from api.export_translation import apply_export_translations, translate_export_content
-from api.pdf import PdfRequest, _format_value, create_pdf
+from api.pdf import PdfRequest, _format_value, _roman_section_label, create_pdf
 from api.presentation import PresentationRequest, create_presentation
 
 
@@ -163,8 +163,14 @@ class ModuleApiTests(unittest.TestCase):
 
     def test_pdf_uses_consistent_russian_number_format(self):
         self.assertEqual(_format_value(1234567), '1 234 567')
-        self.assertEqual(_format_value(1234567.89), '1 234 567,89')
-        self.assertEqual(_format_value(1234567.5), '1 234 567,5')
+        self.assertEqual(_format_value(1234567.49), '1 234 567')
+        self.assertEqual(_format_value(1234567.5), '1 234 568')
+
+    def test_pdf_formats_pnl_section_numbers_as_roman_numerals(self):
+        self.assertEqual(_roman_section_label(1), 'I')
+        self.assertEqual(_roman_section_label('1. Доходы'), 'I. Доходы')
+        self.assertEqual(_roman_section_label('2) Расходы'), 'II) Расходы')
+        self.assertEqual(_roman_section_label('3.1 Амортизация'), '3.1 Амортизация')
 
     def test_excel_export_contains_report_and_preserves_numbers_as_values(self):
         async def render_workbook():
