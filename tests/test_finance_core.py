@@ -118,6 +118,33 @@ class FinanceCoreTests(unittest.TestCase):
         self.assertEqual(report['summary'][0]['Кв. 1 / 2024'], 200)
         self.assertEqual(report['tables']['sheet:Sales by Region']['title'], 'Sales by Region')
 
+    def test_reader_recalculates_missing_formula_results(self):
+        workbook = Workbook()
+        statement = workbook.active
+        statement.title = 'ОПиУ'
+        statement.append(['Статья', '2024'])
+        statement.append(['Выручка', 100])
+        statement.append(['Прочие доходы', 25])
+        statement.append(['Итого выручка', '=SUM(B2:B3)'])
+        statement.append(['Налог', '=ROUND(B4*0.2, 0)'])
+        cashflow = workbook.create_sheet('ОДДС')
+        cashflow.append(['Статья', '2024'])
+        cashflow.append(['Чистый поток', 75])
+        cashflow.append(['Остаток', '=B2+B2'])
+        balance = workbook.create_sheet('Баланс')
+        balance.append(['Статья', '2024'])
+        balance.append(['Денежные средства', "='ОДДС'!B3"])
+        stream = io.BytesIO()
+        workbook.save(stream)
+
+        sheets = read_excel_sheets(stream.getvalue(), 'report.xlsx')
+
+        self.assertEqual(sheets['pnl'].loc[2, '2024'], 125)
+        self.assertEqual(sheets['pnl'].loc[3, '2024'], 25)
+        self.assertEqual(sheets['cashflow'].loc[1, '2024'], 150)
+        self.assertEqual(sheets['balance'].loc[0, '2024'], 150)
+        self.assertEqual(sheets['pnl'].attrs['formula_cache_missing'], [])
+
     def test_overview_sheet_does_not_consume_financial_statement_classification(self):
         workbook = Workbook()
         overview = workbook.active
@@ -213,12 +240,12 @@ class FinanceCoreTests(unittest.TestCase):
 
         self.assertEqual(report['company_name'], 'ТОО «Алатау ПромСнаб»')
 
-    def test_excel_formula_without_cached_result_is_reported(self):
+    def test_unsupported_excel_formula_without_cached_result_is_reported(self):
         workbook = Workbook()
         sheet = workbook.active
         sheet.title = 'Income Statement'
         sheet.append(['Metric', '2024'])
-        sheet.append(['Revenue', '=1+1'])
+        sheet.append(['Revenue', '=TODAY()'])
         stream = io.BytesIO()
         workbook.save(stream)
 
@@ -262,6 +289,32 @@ class FinanceCoreTests(unittest.TestCase):
         self.assertTrue(any('EBITDA' in message for message in messages))
         self.assertTrue(any('Чистая прибыль' in message for message in messages))
         self.assertTrue(any('Деньги на конец ОДДС' in message for message in messages))
+
+    def test_validation_handles_other_income_and_distinguishes_ebit_from_ebitda(self):
+        pnl = pd.DataFrame([
+            ['Выручка от реализации продукции и услуг', 450],
+            ['Прочие операционные доходы', 5],
+            ['Итого выручка и доходы', 455],
+            ['Себестоимость реализованной продукции', -270],
+            ['Валовая прибыль', 185],
+            ['Прочие административные расходы', -8],
+            ['Итого операционные расходы', -118],
+            ['EBITDA (Операционная прибыль до амортизации)', 67],
+            ['Амортизация основных средств и НМА', -14],
+            ['EBIT (Операционная прибыль)', 53],
+        ], columns=['Статья', '2024'])
+        balance = pd.DataFrame([
+            ['БАЛАНС (ИТОГО АКТИВЫ)', 218],
+            ['БАЛАНС (ИТОГО ПАССИВЫ)', 218],
+        ], columns=['Статья', '2024'])
+
+        validation = validate_financial_statements({'pnl': pnl, 'balance': balance})
+
+        issue_relations = {issue['relation'] for issue in validation['issues']}
+        self.assertNotIn('Валовая прибыль = выручка - себестоимость', issue_relations)
+        self.assertNotIn('EBIT = EBITDA - амортизация', issue_relations)
+        self.assertEqual(validation['period_coverage'][0]['checked'], 4)
+        self.assertEqual(validation['period_coverage'][0]['expected'], 4)
 
     def test_numeric_parser_handles_parenthesized_negative_values(self):
         self.assertEqual(clean_num('(1,234.50)'), -1234.5)

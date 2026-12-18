@@ -72,13 +72,14 @@ def _roman_section_label(value) -> str:
             return f'{standalone_number.group(1)}{to_roman(section_number)}{standalone_number.group(3)}{standalone_number.group(4)}'
         return text
 
-    match = re.match(r'^(\s*)(\d+)([.)]?)(\s+)(.+)$', text)
+    match = re.match(r'^(\s*)(\d+(?:\.\d+)*)([.)]?)(\s+)(.+)$', text)
     if not match:
         return text
-    section_number = int(match.group(2))
-    if not 1 <= section_number <= 3999:
+    section_numbers = match.group(2).split('.')
+    if any(not 1 <= int(section_number) <= 3999 for section_number in section_numbers):
         return text
-    return f'{match.group(1)}{to_roman(section_number)}{match.group(3)}{match.group(4)}{match.group(5)}'
+    roman_numbers = '.'.join(to_roman(int(section_number)) for section_number in section_numbers)
+    return f'{match.group(1)}{roman_numbers}{match.group(3)}{match.group(4)}{match.group(5)}'
 
 
 def _paragraph_text(value) -> str:
@@ -187,7 +188,7 @@ def create_pdf(request: PdfRequest):
             table_data.append([
                 Paragraph(_paragraph_text(
                     _roman_section_label(row.get(column))
-                    if table_name == 'pnl' and columns and column == columns[0]
+                    if columns and column == columns[0]
                     else row.get(column)
                 ), body_style)
                 for column in columns

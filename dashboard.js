@@ -474,26 +474,57 @@ function renderFinancialReconciliation(report) {
   const periods = report.periods || [];
   const kpiTable = report.tables?.kpi;
   const columns = ['Показатель', ...periods.map((period) => period.label)];
-  let rows = [];
+  const rowsByLabel = new Map();
+  const metricKey = (label) => {
+    const normalized = String(label ?? '').toLocaleLowerCase('ru-RU').replace(/[ё]/g, 'е');
+    if (/валовая\s+маржа|gross\s+margin/.test(normalized)) return 'gross_margin';
+    if (/маржа\s+ebitda|ebitda\s+margin/.test(normalized)) return 'ebitda_margin';
+    if (/чистая\s+маржа|net\s+margin/.test(normalized)) return 'net_margin';
+    if (/чист.{0,12}прибыл|net\s+income|net\s+profit/.test(normalized)) return 'net_income';
+    if (/валов.{0,12}прибыл|gross\s+profit/.test(normalized)) return 'gross_profit';
+    if (/выручк|revenue|sales/.test(normalized)) return 'revenue';
+    if (/ebitda/.test(normalized)) return 'ebitda';
+    if (/операционн.{0,16}денежн.{0,12}поток|operating\s+cash\s+flow|\bocf\b/.test(normalized)) return 'operating_cash_flow';
+    if (/свободн.{0,20}денежн.{0,12}поток|free\s+cash\s+flow|\bfcff\b/.test(normalized)) return 'free_cash_flow';
+    if (/денежн.{0,12}средств.{0,12}конц|cash.{0,8}end/.test(normalized)) return 'cash_end';
+    if (/всего активы|итого активы|total assets/.test(normalized)) return 'total_assets';
+    if (/собственн.{0,12}капитал|total equity/.test(normalized)) return 'total_equity';
+    return normalized.replace(/[^a-zа-я0-9]+/g, ' ').trim();
+  };
+  const getRow = (label) => {
+    const key = String(label ?? '').trim();
+    const normalizedKey = metricKey(key);
+    if (!rowsByLabel.has(normalizedKey)) rowsByLabel.set(normalizedKey, { Показатель: key });
+    return rowsByLabel.get(normalizedKey);
+  };
+  for (const summaryRow of report.summary || []) {
+    const label = summaryRow.Показатель ?? summaryRow.Metric;
+    const row = getRow(label);
+    periods.forEach((period) => {
+      const value = summaryRow[period.label];
+      if (value !== null && value !== undefined) row[period.label] = value;
+    });
+  }
   if (kpiTable?.rows?.length) {
     const labelColumn = kpiTable.columns[0];
-    rows = kpiTable.rows.map((sourceRow) => {
-      const row = { Показатель: sourceRow[labelColumn] ?? '' };
+    kpiTable.rows.forEach((sourceRow) => {
+      const row = getRow(sourceRow[labelColumn]);
       periods.forEach((period) => {
         const periodValueColumn = periodColumn(kpiTable, period.key);
         if (periodValueColumn) row[period.label] = sourceRow[periodValueColumn];
       });
-      return row;
     });
-  } else {
-    rows = ratioLabels.map(([label, key]) => {
-      const row = { Показатель: label };
-      periods.forEach((period) => {
-        row[period.label] = report.financial_ratios?.[period.key]?.[key];
-      });
-      return row;
-    }).filter((row) => periods.some((period) => Number.isFinite(row[period.label])));
   }
+  ratioLabels.forEach(([label, key]) => {
+    const row = getRow(label);
+    periods.forEach((period) => {
+      const value = report.financial_ratios?.[period.key]?.[key];
+      if (value !== null && value !== undefined) row[period.label] = value;
+    });
+  });
+  const rows = [...rowsByLabel.values()].filter((row) =>
+    periods.some((period) => row[period.label] !== null && row[period.label] !== undefined),
+  );
 
   const table = document.createElement('table');
   const head = document.createElement('thead');
@@ -512,11 +543,15 @@ function renderFinancialReconciliation(report) {
       const value = item[column];
       if (typeof value !== 'number') {
         cell.textContent = value ?? '—';
-      } else if (/%|рентабельн|маржа|margin/i.test(item.Показатель)) {
+      } else if (/%|рентабельн|маржа|margin/i.test(item.Показатель)
+        || ratioLabels.some(([label, , kind]) => label === item.Показатель && kind === 'percent')) {
         const percentage = Math.abs(value) <= 1 ? value * 100 : value;
         cell.textContent = `${ratioFormat.format(percentage)}%`;
-      } else if (/коэффициент|индекс|нагрузка|ratio|leverage/i.test(item.Показатель)) {
+      } else if (/коэффициент|ликвидност|индекс|нагрузка|ratio|leverage/i.test(item.Показатель)
+        || ratioLabels.some(([label, , kind]) => label === item.Показатель && kind === 'multiple')) {
         cell.textContent = ratioFormat.format(value);
+      } else if (ratioLabels.some(([label, , kind]) => label === item.Показатель && kind === 'days')) {
+        cell.textContent = `${ratioFormat.format(value)} дн.`;
       } else {
         cell.textContent = currency(value);
       }
@@ -536,18 +571,6 @@ function renderFinancialAnalysis() {
   if (!visible) return;
 
   const periodKey = document.querySelector('#period-select').value;
-  const ratios = currentReport.financial_ratios?.[periodKey] || {};
-  document.querySelector('#financial-ratios').replaceChildren(...ratioLabels.map(([label, key, kind]) => {
-    const value = ratios[key];
-    const formatted = value === null || value === undefined
-      ? 'Нет данных'
-      : kind === 'percent'
-        ? `${ratioFormat.format(value * 100)}%`
-        : kind === 'days'
-          ? `${ratioFormat.format(value)} дн.`
-        : ratioFormat.format(value);
-    return makeAnalysisCard(label, formatted);
-  }));
   renderFinancialReconciliation(currentReport);
 
   const classification = document.querySelector('#cost-classification');
@@ -603,41 +626,7 @@ function renderFinancialAnalysis() {
 
 function tableData(config) {
   if (config.table === 'summary') {
-    const summaryRows = currentReport.summary || [];
-    if (summaryRows.length) {
-      const periods = activePeriods();
-      return {
-        columns: ['Показатель', 'Значение'],
-        rows: summaryRows.flatMap((row) => periods
-          .filter((period) => row[period.label] !== null && row[period.label] !== undefined)
-          .map((period) => ({
-            Показатель: `${row.Показатель || row.Metric || 'Показатель'} · ${period.label}`,
-            Значение: row[period.label],
-          }))),
-      };
-    }
-    const kpiTable = currentReport.tables?.kpi;
-    if (kpiTable?.rows?.length) {
-      const periods = activePeriods()
-        .map((period) => ({ label: period.label, column: periodColumn(kpiTable, period.key) }))
-        .filter((period) => period.column);
-      if (periods.length) {
-        const labelColumn = kpiTable.columns[0];
-        return {
-          columns: ['Показатель', 'Значение'],
-          rows: kpiTable.rows.flatMap((row) => periods
-            .filter((period) => row[period.column] !== null && row[period.column] !== undefined)
-            .map((period) => ({
-              Показатель: `${row[labelColumn]} · ${period.label}`,
-              Значение: row[period.column],
-            }))),
-        };
-      }
-    }
-    return {
-      columns: ['Показатель', ...activePeriods().map((period) => period.label)],
-      rows: [],
-    };
+    return { columns: [], rows: [] };
   }
   return currentReport.tables[config.table] || { columns: [], rows: [] };
 }
@@ -1081,8 +1070,8 @@ function renderView() {
   const baseConfig = viewConfig[activeView] || dynamicViews[activeView];
   if (!baseConfig) return;
   const hasSummaryData = currentReport.summary?.length || currentReport.tables?.kpi?.rows?.length;
-  const config = activeView === 'summary' && !hasSummaryData
-    ? { ...baseConfig, metrics: [], traces: [], chartTitle: '' }
+  const config = activeView === 'summary'
+    ? { ...baseConfig, metrics: [], ...(!hasSummaryData ? { traces: [], chartTitle: '' } : {}) }
     : baseConfig;
   document.querySelector('#view-kicker').textContent = config.kicker;
   document.querySelector('#view-title').textContent = config.title;
@@ -1256,7 +1245,7 @@ async function analyzeFile(file) {
         ...coverageLines,
       ].join('\n'));
     } else {
-      showNotice(`Отчёт обработан. Проверено связей: ${validation.checked} из ${validation.relationships} (${validation.period_checks} сверок по периодам). Несоответствий не найдено. Данные не сохраняются в браузере после закрытия страницы.`);
+      showNotice(`Отчёт обработан. Несоответствий не найдено. Проверено связей по периодам: ${validation.period_checks}. Данные не сохраняются в браузере после закрытия страницы.`);
     }
     setConnection(true, 'Файл обработан');
   } catch (error) {

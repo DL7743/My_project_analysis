@@ -1,10 +1,14 @@
+import ast
 import io
 import json
+import operator
 import re
 from datetime import date
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 import openpyxl
 import pandas as pd
+from openpyxl.utils.cell import range_boundaries
 
 
 YEAR_PATTERN = re.compile(r'(?<!\d)(?:18|19|20|21)\d{2}(?!\d)')
@@ -316,6 +320,135 @@ def _classify_sheet(sheet_name: str, frame: pd.DataFrame) -> str:
     return f'sheet:{sheet_name}'
 
 
+def _recalculate_missing_formula_values(formula_workbook, value_workbook, sheet_rows):
+    reference_pattern = re.compile(
+        r"(?:'((?:[^']|'')+)'|([A-Za-z_][A-Za-z0-9_ ]*))!"
+        r"(\$?[A-Za-z]{1,3}\$?\d+)(?::(\$?[A-Za-z]{1,3}\$?\d+))?"
+        r"|(\$?[A-Za-z]{1,3}\$?\d+)(?::(\$?[A-Za-z]{1,3}\$?\d+))?"
+    )
+    calculated = {}
+    evaluating = set()
+
+    def as_decimal(value):
+        if value is None:
+            return Decimal(0)
+        if isinstance(value, bool):
+            return Decimal(int(value))
+        if isinstance(value, (int, float, Decimal)):
+            return Decimal(str(value))
+        raise ValueError('Formula reference is not numeric.')
+
+    def resolve_cell(sheet_name, coordinate):
+        cached_value = value_workbook[sheet_name][coordinate].value
+        if cached_value is not None:
+            return cached_value
+        formula_cell = formula_workbook[sheet_name][coordinate]
+        if formula_cell.data_type != 'f':
+            return None
+        result = evaluate_cell(sheet_name, coordinate)
+        if result is None:
+            raise ValueError('Referenced formula cannot be recalculated.')
+        return result
+
+    def evaluate_cell(sheet_name, coordinate):
+        key = (sheet_name, coordinate)
+        if key in calculated:
+            return calculated[key]
+        if key in evaluating:
+            raise ValueError('Circular formula reference.')
+        evaluating.add(key)
+        try:
+            formula = formula_workbook[sheet_name][coordinate].value
+            result = evaluate_expression(sheet_name, formula[1:])
+        except (ArithmeticError, InvalidOperation, KeyError, SyntaxError, TypeError, ValueError):
+            result = None
+        finally:
+            evaluating.remove(key)
+        calculated[key] = result
+        return result
+
+    def evaluate_expression(sheet_name, formula):
+        references = {}
+
+        def replace_reference(match):
+            if match.group(3):
+                reference_sheet = (match.group(1) or match.group(2)).replace("''", "'")
+                start = match.group(3)
+                end = match.group(4)
+            else:
+                reference_sheet = sheet_name
+                start = match.group(5)
+                end = match.group(6)
+            token = f'_CELL_{len(references)}'
+            references[token] = (reference_sheet, start.replace('$', ''), end.replace('$', '') if end else None)
+            return token
+
+        expression = reference_pattern.sub(replace_reference, formula).replace('^', '**')
+        tree = ast.parse(expression, mode='eval')
+
+        def evaluate_node(node):
+            if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+                return Decimal(str(node.value))
+            if isinstance(node, ast.Name) and node.id in references:
+                reference_sheet, start, end = references[node.id]
+                if end is None:
+                    return resolve_cell(reference_sheet, start)
+                min_column, min_row, max_column, max_row = range_boundaries(f'{start}:{end}')
+                worksheet = formula_workbook[reference_sheet]
+                return [
+                    resolve_cell(reference_sheet, worksheet.cell(row, column).coordinate)
+                    for row in range(min_row, max_row + 1)
+                    for column in range(min_column, max_column + 1)
+                ]
+            if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+                value = as_decimal(evaluate_node(node.operand))
+                return value if isinstance(node.op, ast.UAdd) else -value
+            if isinstance(node, ast.BinOp):
+                operations = {
+                    ast.Add: operator.add,
+                    ast.Sub: operator.sub,
+                    ast.Mult: operator.mul,
+                    ast.Div: operator.truediv,
+                    ast.Pow: operator.pow,
+                }
+                operation = operations.get(type(node.op))
+                if operation is None:
+                    raise ValueError('Unsupported formula operator.')
+                return operation(as_decimal(evaluate_node(node.left)), as_decimal(evaluate_node(node.right)))
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
+                function = node.func.id.upper()
+                arguments = [evaluate_node(argument) for argument in node.args]
+                if function == 'SUM':
+                    values = []
+                    for argument in arguments:
+                        values.extend(argument if isinstance(argument, list) else [argument])
+                    return sum((as_decimal(value) for value in values if value is not None), Decimal(0))
+                if function == 'ROUND' and len(arguments) == 2:
+                    digits = int(as_decimal(arguments[1]))
+                    quantum = Decimal('1').scaleb(-digits)
+                    return as_decimal(arguments[0]).quantize(quantum, rounding=ROUND_HALF_UP)
+            raise ValueError('Unsupported formula expression.')
+
+        return float(as_decimal(evaluate_node(tree.body)))
+
+    missing_by_sheet = {}
+    for sheet_name in formula_workbook.sheetnames:
+        formula_sheet = formula_workbook[sheet_name]
+        value_sheet = value_workbook[sheet_name]
+        missing_cells = []
+        for row_index, (formula_row, value_row) in enumerate(zip(formula_sheet.iter_rows(), value_sheet.iter_rows())):
+            for column_index, (formula_cell, value_cell) in enumerate(zip(formula_row, value_row)):
+                if formula_cell.data_type != 'f' or value_cell.value is not None:
+                    continue
+                result = evaluate_cell(sheet_name, formula_cell.coordinate)
+                if result is None:
+                    missing_cells.append((row_index, column_index))
+                else:
+                    sheet_rows[sheet_name][row_index][column_index] = result
+        missing_by_sheet[sheet_name] = missing_cells
+    return missing_by_sheet
+
+
 def read_excel_sheets(file_bytes: bytes, file_name: str = '') -> dict[str, pd.DataFrame]:
     is_legacy_excel = file_name.lower().endswith('.xls')
     if is_legacy_excel:
@@ -333,21 +466,18 @@ def read_excel_sheets(file_bytes: bytes, file_name: str = '') -> dict[str, pd.Da
         formula_workbook = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=False)
         workbook = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True)
         sheet_rows = {
-            sheet_name: list(workbook[sheet_name].iter_rows(values_only=True))
+            sheet_name: [list(row) for row in workbook[sheet_name].iter_rows(values_only=True)]
             for sheet_name in workbook.sheetnames
         }
-        formula_cache_missing_by_sheet = {}
-        for sheet_name in workbook.sheetnames:
-            formula_sheet = formula_workbook[sheet_name]
-            value_sheet = workbook[sheet_name]
-            missing_cells = []
-            for row_index, (formula_row, value_row) in enumerate(zip(formula_sheet.iter_rows(), value_sheet.iter_rows())):
-                for column_index, (formula_cell, value_cell) in enumerate(zip(formula_row, value_row)):
-                    if formula_cell.data_type == 'f' and value_cell.value is None:
-                        missing_cells.append((row_index, column_index))
-            formula_cache_missing_by_sheet[sheet_name] = missing_cells
+        formula_cache_missing_by_sheet = _recalculate_missing_formula_values(
+            formula_workbook,
+            workbook,
+            sheet_rows,
+        )
         workbook.close()
         formula_workbook.close()
+
+    sheet_rows = {sheet_name: [list(row) for row in rows] for sheet_name, rows in sheet_rows.items()}
 
     company_name = _extract_company_name(sheet_rows)
     sheets = {}
@@ -488,7 +618,8 @@ def _validation_line(frame: pd.DataFrame, period: str, aliases: tuple[str, ...])
             if value is not None:
                 return str(frame.at[row_index, frame.columns[0]]), value
     for alias in normalized_aliases:
-        matches = frame.index[labels.str.contains(alias, regex=False)]
+        pattern = rf'(?<!\w){re.escape(alias)}(?!\w)'
+        matches = frame.index[labels.str.contains(pattern, regex=True)]
         for row_index in matches:
             value = _validation_number(frame.at[row_index, period_columns[0]])
             if value is not None:
@@ -588,12 +719,13 @@ def validate_financial_statements(sheets: dict[str, pd.DataFrame]) -> dict:
             })
 
     for period in periods:
-        revenue = line(pnl, period, ('Выручка', 'Revenue', 'Sales'))
+        revenue = line(pnl, period, ('Итого выручка и доходы', 'Total revenue and income', 'Выручка', 'Revenue', 'Sales'))
         cogs = line(pnl, period, ('Себестоимость', 'Cost of goods sold', 'Cost of sales', 'COGS'))
         gross = line(pnl, period, ('Валовая прибыль', 'Gross profit'))
         ebitda = line(pnl, period, ('EBITDA',))
         selling = line(pnl, period, ('Коммерческие расходы', 'Selling expenses'))
         administrative = line(pnl, period, ('Административные расходы', 'Administrative expenses'))
+        operating_expenses = line(pnl, period, ('Итого операционные расходы', 'Total operating expenses'))
         depreciation = line(pnl, period, ('Амортизация основных средств', 'Depreciation and amortization', 'Depreciation'))
         ebit = line(pnl, period, ('Операционная прибыль (EBIT)', 'Operating profit (EBIT)', 'EBIT'))
         net_income = line(pnl, period, ('Чистая прибыль', 'Net income', 'Net profit'))
@@ -608,13 +740,16 @@ def validate_financial_statements(sheets: dict[str, pd.DataFrame]) -> dict:
         balance_cash = line(balance, period, ('Денежные средства', 'Cash and cash equivalents', 'Cash'))
         retained_earnings = line(balance, period, ('Нераспределенная прибыль', 'Retained earnings'))
         total_assets = line(balance, period, ('Баланс (итого активы)', 'Итого активы', 'Total assets'))
-        total_passives = line(balance, period, ('Баланс (итого капитал и обязательства)', 'Баланс (итого капитал', 'Итого капитал и обязательства', 'Total equity and liabilities'))
+        total_passives = line(balance, period, ('Баланс (итого пассивы)', 'Итого пассивы', 'Баланс (итого капитал и обязательства)', 'Баланс (итого капитал', 'Итого капитал и обязательства', 'Total equity and liabilities'))
         equity = line(balance, period, ('Итого собственный капитал', 'Total equity'))
         total_liabilities = line(balance, period, ('Итого обязательства', 'Total liabilities'))
         dividends = line(cashflow, period, ('Дивиденды, выплаченные', 'Dividends paid'))
 
         compare(period, 'Валовая прибыль = выручка - себестоимость', ['Выручка', 'Себестоимость', 'Валовая прибыль'], [revenue, cogs, gross], revenue - abs(cogs) if revenue is not None and cogs is not None else 0, gross or 0)
-        compare(period, 'EBITDA = валовая прибыль - коммерческие и административные расходы', ['Валовая прибыль', 'Коммерческие расходы', 'Административные расходы', 'EBITDA'], [gross, selling, administrative, ebitda], gross - abs(selling) - abs(administrative) if gross is not None and selling is not None and administrative is not None else 0, ebitda or 0)
+        if operating_expenses is not None and (selling is None or administrative is None):
+            compare(period, 'EBITDA = валовая прибыль - коммерческие и административные расходы', ['Валовая прибыль', 'Итого операционные расходы', 'EBITDA'], [gross, operating_expenses, ebitda], gross + operating_expenses if gross is not None else 0, ebitda or 0)
+        else:
+            compare(period, 'EBITDA = валовая прибыль - коммерческие и административные расходы', ['Валовая прибыль', 'Коммерческие расходы', 'Административные расходы', 'EBITDA'], [gross, selling, administrative, ebitda], gross - abs(selling) - abs(administrative) if gross is not None and selling is not None and administrative is not None else 0, ebitda or 0)
         compare(period, 'EBIT = EBITDA - амортизация', ['EBITDA', 'Амортизация', 'EBIT'], [ebitda, depreciation, ebit], ebitda - abs(depreciation) if ebitda is not None and depreciation is not None else 0, ebit or 0)
         compare(period, 'Чистая прибыль ОПиУ = чистая прибыль ОДДС', ['Чистая прибыль ОПиУ', 'Чистая прибыль ОДДС'], [net_income, cf_net_income], net_income or 0, cf_net_income or 0)
         compare(period, 'Амортизация ОПиУ = амортизация в ОДДС', ['Амортизация ОПиУ', 'Амортизация ОДДС'], [depreciation, cf_depreciation], abs(depreciation) if depreciation is not None else 0, abs(cf_depreciation) if cf_depreciation is not None else 0)
