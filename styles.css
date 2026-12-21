@@ -180,6 +180,12 @@ tr:hover td { background: #f8faf7; }
 .assumption-panel input, .assumption-panel select { height: 40px; padding: 0 10px; }
 .assumption-panel textarea { resize: vertical; padding: 9px 10px; font-family: var(--mono); }
 .assumption-panel .section-heading { grid-column: 1 / -1; }
+#model-module .assumption-panel { min-width: 0; }
+#model-module .assumption-panel label { min-width: 0; overflow-wrap: anywhere; }
+#model-module .assumption-panel input, #model-module .assumption-panel select { min-width: 0; max-width: 100%; }
+#model-module .assumption-panel > .button { max-width: 100%; white-space: normal; }
+#model-manual-base { display: grid; gap: 13px; }
+.assumption-layout { grid-template-columns: minmax(0, 240px) minmax(0, 1fr); }
 .forecast-panel { min-width: 0; }
 .forecast-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 18px 0; }
 .forecast-card { min-height: 118px; padding: 14px; border: 1px solid var(--line); background: white; }

@@ -8,9 +8,9 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/styles.css?v=26">
+    <link rel="stylesheet" href="/styles.css?v=27">
     <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" defer></script>
-    <script src="/dashboard.js?v=32" defer></script>
+    <script src="/dashboard.js?v=34" defer></script>
   </head>
   <body>
     <header class="topbar">
@@ -162,17 +162,27 @@
             <aside class="assumption-panel">
               <div class="section-heading"><div><p class="eyebrow">ПАРАМЕТРЫ</p><h2>Допущения</h2></div></div>
               <button class="button button-outline" id="model-import" type="button">Загрузить Excel-файл</button>
+              <label>Источник базы<select id="model-base-source"><option value="excel">Excel / загруженная отчётность</option><option value="manual">Вручную, без Excel</option></select></label>
+              <div id="model-manual-base" hidden>
+                <label>Базовая выручка<input id="model-base-revenue" type="number" value="1000000" step="1000"></label>
+                <label>Балансовая стоимость основных средств<input id="model-base-ppe" type="number" value="1000000" step="1000"></label>
+                <label>Базовые обязательства для оценки процентов<input id="model-base-debt" type="number" value="0" step="1000"></label>
+              </div>
               <p id="model-source-label" class="input-note">Исходные значения: демонстрационные</p>
+              <label>Горизонт прогноза, лет<input id="model-horizon" type="number" value="5" min="1" max="10" step="1"></label>
               <label>Рост выручки, % в год<input id="model-growth" type="number" value="10" step="0.1"></label>
               <label>Маржа EBITDA, %<input id="model-ebitda-margin" type="number" value="20" step="0.1"></label>
               <label>Налоговая ставка, %<input id="model-tax-rate" type="number" value="20" step="0.1"></label>
               <label>CAPEX, % выручки<input id="model-capex" type="number" value="5" step="0.1"></label>
-              <label>Прирост оборотного капитала, % выручки<input id="model-nwc" type="number" value="2" step="0.1"></label>
+              <label>Чистый оборотный капитал, % от выручки<input id="model-nwc" type="number" value="10" step="0.1"></label>
+              <label>Ставка по кредиту, %<input id="model-loan-rate" type="number" value="8" step="0.1"></label>
+              <label>Амортизация, % от балансовой стоимости основных средств<input id="model-depreciation" type="number" value="5" step="0.1"></label>
+              <label>Доля дивидендов, % от чистой прибыли<input id="model-dividends" type="number" value="30" step="0.1"></label>
               <label>Сценарий<select id="model-scenario"><option value="base">Базовый</option><option value="optimistic">Оптимистичный</option><option value="pessimistic">Пессимистичный</option></select></label>
               <button class="button button-dark" id="model-run" type="button">Пересчитать прогноз</button>
             </aside>
             <div class="forecast-panel">
-              <div class="section-heading"><div><p class="eyebrow">ПРОГНОЗ НА ТРИ ПЕРИОДА</p><h2>Ключевые значения</h2></div></div>
+              <div class="section-heading"><div><p class="eyebrow">ПРОГНОЗ ДО 10 ЛЕТ</p><h2>Ключевые значения</h2></div></div>
               <div id="model-results" class="forecast-grid"></div>
               <div id="model-chart" class="chart module-chart" aria-label="График финансового прогноза"></div>
             </div>

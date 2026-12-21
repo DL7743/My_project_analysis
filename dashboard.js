@@ -1177,6 +1177,7 @@ async function analyzeFile(file) {
     } else if (targetModule === 'model') {
       currentModelFile = file;
       currentModelReport = report;
+      document.querySelector('#model-base-source').value = 'excel';
       document.querySelector('#model-source-label').textContent = `База модели: ${file.name}`;
       setActiveModule('model');
       runFinancialModel();
@@ -1578,6 +1579,13 @@ document.querySelector('.module-navigation').addEventListener('click', (event) =
   const button = event.target.closest('.module-nav-item');
   if (button) setActiveModule(button.dataset.module);
 });
+document.querySelector('.brand').addEventListener('click', (event) => {
+  event.preventDefault();
+  activeView = 'pnl';
+  setActiveModule('reporting');
+  renderView();
+  window.scrollTo(0, 0);
+});
 
 function sourceBaseValue(key, fallback, report = currentReport) {
   if (!report?.model) return fallback;
@@ -1627,39 +1635,80 @@ window.addEventListener('resize', () => {
 
 function runFinancialModel() {
   const modelReport = currentModelReport || currentReport;
+  const baseSource = document.querySelector('#model-base-source').value;
+  const useExcelBase = baseSource === 'excel' && Boolean(modelReport?.model);
+  document.querySelector('#model-manual-base').hidden = useExcelBase;
+  const horizonValue = Number(document.querySelector('#model-horizon').value);
+  const horizon = Math.min(10, Math.max(1, Number.isFinite(horizonValue) ? Math.trunc(horizonValue) : 1));
+  const horizonUnit = horizon === 1 ? 'год' : horizon < 5 ? 'года' : 'лет';
+  document.querySelector('#model-horizon').value = horizon;
   const growthInput = Number(document.querySelector('#model-growth').value) / 100;
   const marginInput = Number(document.querySelector('#model-ebitda-margin').value) / 100;
   const taxInput = Number(document.querySelector('#model-tax-rate').value) / 100;
   const capexInput = Number(document.querySelector('#model-capex').value) / 100;
   const nwcInput = Number(document.querySelector('#model-nwc').value) / 100;
+  const loanRate = Number(document.querySelector('#model-loan-rate').value) / 100;
+  const depreciationRate = Number(document.querySelector('#model-depreciation').value) / 100;
+  const dividendRate = Number(document.querySelector('#model-dividends').value) / 100;
   const scenario = document.querySelector('#model-scenario').value;
   const scenarioFactor = scenario === 'optimistic' ? 1.12 : scenario === 'pessimistic' ? 0.88 : 1;
-  let revenue = sourceBaseValue('rev', 1000000, modelReport);
+  const manualRevenue = Number(document.querySelector('#model-base-revenue').value);
+  const manualPpe = Number(document.querySelector('#model-base-ppe').value);
+  const manualDebt = Number(document.querySelector('#model-base-debt').value);
+  const baseRevenue = useExcelBase
+    ? sourceBaseValue('rev', 1000000, modelReport)
+    : Number.isFinite(manualRevenue) ? manualRevenue : 0;
+  const basePpe = useExcelBase
+    ? sourceBaseValue('ppe', 0, modelReport)
+    : Number.isFinite(manualPpe) ? manualPpe : 0;
+  const debtBase = useExcelBase
+    ? sourceBaseValue('lt_liab', 0, modelReport) + sourceBaseValue('st_liab', 0, modelReport)
+    : Number.isFinite(manualDebt) ? manualDebt : 0;
+  let revenue = baseRevenue;
+  let ppeBookValue = basePpe;
+  let previousNwc = baseRevenue * nwcInput;
   const margin = marginInput * scenarioFactor;
   const growth = growthInput * (scenario === 'optimistic' ? 1.15 : scenario === 'pessimistic' ? 0.75 : 1);
   const forecasts = [];
 
-  for (let index = 1; index <= 3; index += 1) {
+  for (let index = 1; index <= horizon; index += 1) {
     revenue *= 1 + growth;
     const ebitda = revenue * margin;
-    const netIncome = ebitda * (1 - taxInput);
+    const depreciation = Math.max(ppeBookValue, 0) * depreciationRate;
+    const ebit = ebitda - depreciation;
+    const interestExpense = debtBase * loanRate;
+    const pretaxIncome = ebit - interestExpense;
+    const netIncome = pretaxIncome - Math.max(pretaxIncome, 0) * taxInput;
     const capex = revenue * capexInput;
-    const changeNwc = revenue * nwcInput;
+    const endingPpe = ppeBookValue + capex - depreciation;
+    const nwc = revenue * nwcInput;
+    const changeNwc = nwc - previousNwc;
+    const dividends = Math.max(netIncome, 0) * dividendRate;
+    const fcff = ebit - Math.max(ebit, 0) * taxInput + depreciation - capex - changeNwc;
     forecasts.push({
       year: index,
       revenue,
       ebitda,
+      depreciation,
+      ppe_book_value: ppeBookValue,
+      ending_ppe: endingPpe,
+      ebit,
+      interest_expense: interestExpense,
       net_income: netIncome,
       capex,
+      nwc,
       change_nwc: changeNwc,
-      fcff: netIncome - capex - changeNwc,
+      dividends,
+      fcff,
     });
+    ppeBookValue = endingPpe;
+    previousNwc = nwc;
   }
 
   const container = document.querySelector('#model-results');
   container.replaceChildren();
   forecasts.forEach((forecast) => {
-    makeForecastCard(container, `${forecast.year}-й прогнозный год`, currency(forecast.revenue), `EBITDA ${currency(forecast.ebitda)} · FCFF ${currency(forecast.fcff)}`);
+    makeForecastCard(container, `${forecast.year}-й прогнозный год`, currency(forecast.revenue), `Чистая прибыль ${currency(forecast.net_income)} · FCFF ${currency(forecast.fcff)}`);
   });
   renderModuleChart('model-chart', ['Выручка', 'EBITDA', 'FCFF'], [
     forecasts.map((item) => item.revenue),
@@ -1669,42 +1718,60 @@ function runFinancialModel() {
 
   const scenarioName = { base: 'базовом', optimistic: 'оптимистичном', pessimistic: 'пессимистичном' }[scenario];
   const finalForecast = forecasts.at(-1);
-  const sourceDescription = modelReport?.model
+  const sourceDescription = useExcelBase
     ? `База взята из последнего периода ${currentModelReport ? 'файла финансовой модели' : 'загруженной отчётности'}.`
-    : 'Используется демонстрационная база выручки 1 000 000, так как отчёт не загружен.';
-  const assessment = `${sourceDescription} В ${scenarioName} сценарии выручка растёт на ${(growth * 100).toFixed(1)}% в год при марже EBITDA ${(margin * 100).toFixed(1)}%; к третьему году выручка составляет ${currency(finalForecast.revenue)}, а FCFF — ${currency(finalForecast.fcff)}. FCFF рассчитан упрощённо: EBITDA после налога минус CAPEX и прирост оборотного капитала; амортизация, долг, баланс и налоговый щит не моделируются.`;
+    : baseSource === 'manual'
+      ? 'Используется введённая вручную база; данные Excel не применяются.'
+      : 'Excel не загружен; используется ручная базовая выручка и обязательства.';
+  const assessment = `${sourceDescription} В ${scenarioName} сценарии выручка растёт на ${(growth * 100).toFixed(1)}% в год при марже EBITDA ${(margin * 100).toFixed(1)}%; горизонт — ${horizon} ${horizonUnit}. В ${horizon}-й год выручка составляет ${currency(finalForecast.revenue)}, чистая прибыль — ${currency(finalForecast.net_income)}, FCFF — ${currency(finalForecast.fcff)}. Амортизация составляет ${(depreciationRate * 100).toFixed(1)}% от балансовой стоимости основных средств на начало года (база ${currency(basePpe)}); CAPEX увеличивает их стоимость. Чистый оборотный капитал задан как ${(nwcInput * 100).toFixed(1)}% выручки; проценты рассчитаны по ставке ${(loanRate * 100).toFixed(1)}% на исходные обязательства ${currency(debtBase)}. Дивиденды рассчитаны как ${(dividendRate * 100).toFixed(1)}% положительной чистой прибыли.`;
   document.querySelector('#model-assessment').textContent = assessment;
-  document.querySelector('#model-source-label').textContent = modelReport?.model
+  document.querySelector('#model-source-label').textContent = useExcelBase
     ? `База модели: ${currentModelFile?.name || currentFile?.name || 'загруженный отчёт'}`
-    : 'Исходные значения: демонстрационные';
+    : baseSource === 'manual'
+      ? 'Ручная база; данные Excel не используются.'
+      : 'Excel не загружен; задействована ручная база.';
   moduleResults.model = {
     assumptions: {
+      'Источник базы': useExcelBase ? 'Excel' : 'Вручную',
+      'Горизонт прогноза, лет': horizon,
       'Рост выручки, %': growth * 100,
       'Маржа EBITDA, %': margin * 100,
       'Налоговая ставка, %': taxInput * 100,
       'CAPEX, % выручки': capexInput * 100,
-      'Прирост оборотного капитала, % выручки': nwcInput * 100,
+      'Чистый оборотный капитал, % выручки': nwcInput * 100,
+      'Ставка по кредиту, %': loanRate * 100,
+      'Амортизация, % балансовой стоимости основных средств': depreciationRate * 100,
+      'Доля дивидендов, % чистой прибыли': dividendRate * 100,
       Сценарий: scenarioName,
     },
     metrics: {
-      'Выручка, база': sourceBaseValue('rev', 1000000, modelReport),
-      'Выручка, 3-й год': finalForecast.revenue,
-      'EBITDA, 3-й год': finalForecast.ebitda,
-      'Чистая прибыль, 3-й год': finalForecast.net_income,
-      'FCFF, 3-й год': finalForecast.fcff,
+      'Выручка, база': baseRevenue,
+      'Балансовая стоимость основных средств, база': basePpe,
+      'Обязательства для расчёта процентов': debtBase,
+      [`Выручка, ${horizon}-й год`]: finalForecast.revenue,
+      [`EBITDA, ${horizon}-й год`]: finalForecast.ebitda,
+      [`Чистая прибыль, ${horizon}-й год`]: finalForecast.net_income,
+      [`FCFF, ${horizon}-й год`]: finalForecast.fcff,
     },
     assessment,
     forecasts,
     tables: [{
-      title: 'Трёхлетний прогноз',
-      columns: ['Год', 'Выручка', 'EBITDA', 'Чистая прибыль', 'CAPEX', 'Δ оборотного капитала', 'FCFF'],
+      title: `Прогноз на ${horizon} ${horizonUnit}`,
+      columns: ['Год', 'Выручка', 'EBITDA', 'Балансовая стоимость основных средств на начало года', 'Амортизация', 'Балансовая стоимость основных средств на конец года', 'EBIT', 'Проценты по кредиту', 'Чистая прибыль', 'CAPEX', 'Чистый оборотный капитал', 'Изменение оборотного капитала', 'Дивиденды', 'FCFF'],
       rows: forecasts.map((item) => ({
         Год: item.year,
         Выручка: item.revenue,
         EBITDA: item.ebitda,
+        'Балансовая стоимость основных средств на начало года': item.ppe_book_value,
+        Амортизация: item.depreciation,
+        'Балансовая стоимость основных средств на конец года': item.ending_ppe,
+        EBIT: item.ebit,
+        'Проценты по кредиту': item.interest_expense,
         'Чистая прибыль': item.net_income,
         CAPEX: item.capex,
-        'Δ оборотного капитала': item.change_nwc,
+        'Чистый оборотный капитал': item.nwc,
+        'Изменение оборотного капитала': item.change_nwc,
+        Дивиденды: item.dividends,
         FCFF: item.fcff,
       })),
     }],
@@ -1746,10 +1813,13 @@ function runValuation() {
   const tax = Number(document.querySelector('#model-tax-rate').value) / 100;
   const capexRate = Number(document.querySelector('#model-capex').value) / 100;
   const nwcRate = Number(document.querySelector('#model-nwc').value) / 100;
+  let previousRevenue = lastRevenue;
   const forecasts = [1, 2, 3].map((year) => {
     const revenue = lastRevenue * ((1 + revenueGrowth) ** year);
     const ebitda = revenue * margin;
-    return { year, revenue, fcff: ebitda * (1 - tax) - revenue * capexRate - revenue * nwcRate };
+    const changeNwc = (revenue - previousRevenue) * nwcRate;
+    previousRevenue = revenue;
+    return { year, revenue, fcff: ebitda * (1 - tax) - revenue * capexRate - changeNwc };
   });
   const cashFlows = forecasts.map((item) => item.fcff);
   const validDcf = Number.isFinite(wacc) && Number.isFinite(terminalGrowth)
@@ -1802,7 +1872,7 @@ function runValuation() {
   const terminalValuePresentValue = validDcf ? terminalValue / ((1 + wacc) ** 3) : Number.NaN;
   const terminalShare = validDcf && enterpriseValue > 0 ? terminalValuePresentValue / enterpriseValue * 100 : Number.NaN;
   const assessment = validDcf
-    ? `При WACC ${(wacc * 100).toFixed(1)}% и долгосрочном росте ${(terminalGrowth * 100).toFixed(1)}% предварительная стоимость собственного капитала составляет ${currency(equityValue)} после вычета чистого долга ${currency(netDebt)}. Терминальная стоимость формирует ${Number.isFinite(terminalShare) ? `${terminalShare.toFixed(1)}%` : 'неопределённую долю'} стоимости предприятия. Прогноз использует рост выручки ${(revenueGrowth * 100).toFixed(1)}% и упрощённый FCFF из EBITDA после налога за вычетом CAPEX и прироста оборотного капитала. Проверьте согласованность ставки, валюты, инфляции, долга и горизонта; это предварительная оценка, не рекомендация.`
+    ? `При WACC ${(wacc * 100).toFixed(1)}% и долгосрочном росте ${(terminalGrowth * 100).toFixed(1)}% предварительная стоимость собственного капитала составляет ${currency(equityValue)} после вычета чистого долга ${currency(netDebt)}. Терминальная стоимость формирует ${Number.isFinite(terminalShare) ? `${terminalShare.toFixed(1)}%` : 'неопределённую долю'} стоимости предприятия. Прогноз использует рост выручки ${(revenueGrowth * 100).toFixed(1)}% и упрощённый FCFF из EBITDA после налога за вычетом CAPEX и изменения чистого оборотного капитала (${(nwcRate * 100).toFixed(1)}% выручки). Проверьте согласованность ставки, валюты, инфляции, долга и горизонта; это предварительная оценка, не рекомендация.`
     : 'Расчёт DCF невозможен: WACC должна быть выше долгосрочного темпа роста и обе ставки должны быть выше −100%. Исправьте допущения.';
   document.querySelector('#valuation-assessment').textContent = assessment;
   moduleResults.valuation = {
@@ -1813,7 +1883,7 @@ function runValuation() {
       'Маржа EBITDA, %': margin * 100,
       'Налоговая ставка, %': tax * 100,
       'CAPEX, % выручки': capexRate * 100,
-      'Прирост оборотного капитала, % выручки': nwcRate * 100,
+      'Чистый оборотный капитал, % выручки': nwcRate * 100,
       'Чистый долг': netDebt,
     },
     metrics: {
@@ -2224,6 +2294,7 @@ function loadTreasury() {
 }
 
 document.querySelector('#model-run').addEventListener('click', runFinancialModel);
+document.querySelector('#model-base-source').addEventListener('change', runFinancialModel);
 document.querySelector('#model-scenario').addEventListener('change', runFinancialModel);
 document.querySelector('#valuation-run').addEventListener('click', runValuation);
 document.querySelector('#investment-run').addEventListener('click', runInvestment);

@@ -904,7 +904,7 @@ def compute_financial_model(
             'fin_exp': financial_expenses, 'ebt': pretax_income, 'tax': tax, 'net_inc': net_income,
             'ocf': None, 'icf': None, 'fcf': None, 'net_cf': None, 'fcff': None, 'd_nwc': None,
             'd_deferred_tax': None,
-            'cash_end': None, 'cur_assets': None, 'lt_assets': None, 'tot_assets': None,
+            'cash_end': None, 'cur_assets': None, 'lt_assets': None, 'ppe': None, 'tot_assets': None,
             'equity': None, 'lt_liab': None, 'st_liab': None, 'tot_passives': None,
         }
 
@@ -918,6 +918,8 @@ def compute_financial_model(
         ]
     )
     ppe_base = get_val(df_bal, base_year, ['основные средства и нма (первоначальная']) - accumulated_depreciation_previous
+    if base_year in model:
+        model[base_year]['ppe'] = ppe_base
     long_term_assets_base = ppe_base + get_val(df_bal, base_year, ['долгосрочные финансовые вложения'])
     for keywords, value in [
         (['итого краткосрочные активы'], current_assets_base),
@@ -1108,6 +1110,7 @@ def compute_financial_model(
             'net_cf': net_cash_flow, 'fcff': free_cash_flow_firm, 'd_nwc': change_working_capital,
             'd_deferred_tax': change_deferred_tax,
             'cash_end': cash_end, 'cur_assets': current_assets, 'lt_assets': long_term_assets,
+            'ppe': net_ppe,
             'tot_assets': total_assets, 'equity': equity, 'lt_liab': long_term_liabilities,
             'st_liab': short_term_liabilities, 'tot_passives': total_passives,
         })

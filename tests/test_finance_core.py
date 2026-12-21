@@ -457,6 +457,8 @@ class FinanceCoreTests(unittest.TestCase):
         self.assertIsNone(model['2024-01']['ocf'])
         self.assertIsNotNone(model['2024-02']['ocf'])
         self.assertIsNotNone(model['2024']['ocf'])
+        self.assertEqual(model['2023']['ppe'], 40)
+        self.assertEqual(model['2024']['ppe'], 45)
 
     def test_summary_uses_reported_ebitda_when_source_statement_provides_it(self):
         workbook = Workbook()
