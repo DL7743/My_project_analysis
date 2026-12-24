@@ -117,8 +117,21 @@ function showNotice(message, isError = false) {
 }
 
 async function responseJson(response) {
-  const body = await response.json();
-  if (!response.ok) throw new Error(body.detail || 'Запрос не выполнен.');
+  const responseText = await response.text();
+  let body = null;
+  if (responseText) {
+    try {
+      body = JSON.parse(responseText);
+    } catch {
+      const excerpt = responseText.replace(/\s+/g, ' ').trim().slice(0, 180);
+      throw new Error(`Сервер вернул не JSON (HTTP ${response.status})${excerpt ? `: ${excerpt}` : '.'}`);
+    }
+  }
+  if (!response.ok) {
+    const detail = typeof body?.detail === 'string' ? body.detail : '';
+    throw new Error(detail || `Запрос не выполнен (HTTP ${response.status}).`);
+  }
+  if (body === null) throw new Error(`Сервер вернул пустой ответ (HTTP ${response.status}).`);
   return body;
 }
 
@@ -1263,6 +1276,12 @@ function extractTreasuryEntries(report) {
     return Number.isFinite(parsed) ? parsed : null;
   };
   const dateValue = (value) => {
+    // Excel stores dates as day counts from 1899-12-30. Treasury registers
+    // often expose these as numbers when the source cell has General format.
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      const date = new Date(Date.UTC(1899, 11, 30) + Math.floor(value) * 86400000);
+      return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(date.getUTCDate()).padStart(2, '0')}`;
+    }
     const text = String(value ?? '').trim();
     const isoDate = text.match(/^(\d{4})-(\d{2})-(\d{2})/);
     if (isoDate) return `${isoDate[1]}-${isoDate[2]}-${isoDate[3]}`;
@@ -1276,10 +1295,10 @@ function extractTreasuryEntries(report) {
     const findColumn = (pattern) => columns.find((column) => pattern.test(normalize(column)));
     const dateColumn = findColumn(/дата|date/);
     const nameColumn = findColumn(/назнач|контрагент|описан|платеж|получател|поставщик|наименован|purpose|counterparty|description/);
-    const typeColumn = findColumn(/тип|вид|направлен|type|direction/);
+    const typeColumn = findColumn(/тип|вид|операц|направлен|type|direction/);
     const amountColumn = findColumn(/сумм|amount|сумма платежа/);
-    const inflowColumn = findColumn(/поступлен|приход|зачислен|inflow|income|receipt/);
-    const outflowColumn = findColumn(/выплат|расход|списан|outflow|expense|payment/);
+    const inflowColumn = findColumn(/поступлен|приход|зачислен|кредит|inflow|income|receipt/);
+    const outflowColumn = findColumn(/выплат|расход|списан|дебет|outflow|expense|payment/);
     if (!dateColumn || (!amountColumn && !inflowColumn && !outflowColumn)) continue;
 
     for (const row of table.rows || []) {

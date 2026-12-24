@@ -207,12 +207,26 @@ def _expanded_keywords(keywords: list[str]) -> list[str]:
 
 def _find_header_index(rows: list[tuple]) -> int:
     candidates = []
+    transaction_header_terms = (
+        'дата', 'date', 'сумм', 'amount', 'поступлен', 'приход', 'выплат',
+        'расход', 'списан', 'назначен', 'контрагент', 'получател', 'поставщик',
+        'платеж', 'payment', 'direction', 'направлен', 'дебет', 'кредит',
+        'статус', 'status', 'тип', 'type',
+    )
+    transaction_headers = []
     for index, row in enumerate(rows[:30]):
         populated = [cell for cell in row if cell is not None and str(cell).strip()]
         if len(populated) < 2:
             continue
+        normalized = [str(cell).casefold().replace('ё', 'е') for cell in populated]
+        header_score = sum(any(term in cell for term in transaction_header_terms) for cell in normalized)
+        if header_score >= 2:
+            transaction_headers.append((index, header_score, len(populated)))
         periods = {period for cell in populated if (period := _period_for_value(cell))}
         candidates.append((index, len(periods), len(populated)))
+
+    if transaction_headers:
+        return max(transaction_headers, key=lambda candidate: (candidate[1], candidate[2], -candidate[0]))[0]
 
     period_candidates = [candidate for candidate in candidates if candidate[1]]
     if period_candidates:
